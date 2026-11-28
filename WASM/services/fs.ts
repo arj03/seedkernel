@@ -1,6 +1,6 @@
 // `fs` (§12.1): raw bytes under an opaque flat key. Content addressing and quotas are
 // app policy. Keys are filenames on both backends; the charset is in §12.2.
-import { concatBytes, dec, EMPTY, ONE, ZERO, readU32BE, writeU32BE } from "../host/util.js";
+import { concatBytes, dec, EMPTY, ONE, ZERO, readU32BE, writeU32BE, type Parts } from "../host/util.js";
 import { OpArgs } from "../host/op-frame.js";
 import type { ServiceHandlers } from "../host/guest-seam.js";
 
@@ -14,14 +14,17 @@ export interface FsStat {
 /** Sentinel when the backend cannot ask the OS for free space. */
 export const FS_AVAILABLE_UNKNOWN = Number.MAX_SAFE_INTEGER;
 
-/** Storage seam. Synchronous, as the `RawFiles` under every backend is (fs-files.ts), so a
- *  guest's `fs/*` call is answered in the frame that asked (guest-seam.ts). A failure
- *  throws. */
+/** A value now, or one to wait for. */
+export type MaybePromise<T> = T | Promise<T>;
+
+/** Storage seam. A backend answers in the call whenever it can, and a guest's `fs/*` call
+ *  then answers in the frame that asked (guest-seam.ts). Only reading a value's bytes may
+ *  wait, where the store keeps them out of reach (IndexedDB, fs-idb.ts). A failure throws. */
 export interface Fs {
-  get(key: string): Uint8Array | null;
+  get(key: string): MaybePromise<Uint8Array | null>;
   /** Up to `length` bytes of a value from `offset`: fewer at its end, none past it. Null
    *  if absent. */
-  read(key: string, offset: number, length: number): Uint8Array | null;
+  read(key: string, offset: number, length: number): MaybePromise<Uint8Array | null>;
   put(key: string, bytes: Uint8Array): void;
   /** Add bytes to the end of a value, creating it when absent. Not atomic: a crash can
    *  leave part of the new bytes at the end, but never changes the bytes already there. */
@@ -32,6 +35,12 @@ export interface Fs {
   /** true if a value was removed, false if the key was already absent. */
   delete(key: string): boolean;
   stat(): FsStat;
+}
+
+/** A store whose reads answer in the call too, as memory and disk do. */
+export interface SyncFs extends Fs {
+  get(key: string): Uint8Array | null;
+  read(key: string, offset: number, length: number): Uint8Array | null;
 }
 
 // The key charset is consensus (§12.2), applied once in shared code.
@@ -119,9 +128,15 @@ function u64be(value: number): Uint8Array {
   return out;
 }
 
-/** The `fs` handlers over one app's scoped view. Synchronous like the store, so each
- *  answers inline. Views, not copies: the payload already belongs to this call, and
- *  backends copy (or write) before returning. */
+/** fs/get's and fs/read's answer, [1][bytes] or [0]: inline when the store had the value. */
+function found(v: MaybePromise<Uint8Array | null>): Parts | Promise<Uint8Array> {
+  if (v instanceof Promise) return v.then((b) => (b ? concatBytes([ONE, b]) : ZERO));
+  return v ? [ONE, v] : ZERO;
+}
+
+/** The `fs` handlers over one app's scoped view, answering when the store does. Views, not
+ *  copies: the payload already belongs to this call, and backends copy (or write) before
+ *  returning. */
 export function fsService(fs: Fs): ServiceHandlers<"fs"> {
   // [klen u32][key][bytes ..], as fs/put and fs/append take it.
   const keyAndBytes = (payload: Uint8Array): [string, Uint8Array] => {
@@ -129,12 +144,9 @@ export function fsService(fs: Fs): ServiceHandlers<"fs"> {
     return [dec.decode(payload.subarray(4, 4 + klen)), payload.subarray(4 + klen)];
   };
   return {
-    "fs/get": (payload) => { const v = fs.get(dec.decode(payload)); return v ? [ONE, v] : ZERO; },
+    "fs/get": (payload) => found(fs.get(dec.decode(payload))),
     // [offset u32][length u32][key ..] -> as fs/get
-    "fs/read": (payload) => {
-      const v = fs.read(dec.decode(payload.subarray(8)), readU32BE(payload, 0), readU32BE(payload, 4));
-      return v ? [ONE, v] : ZERO;
-    },
+    "fs/read": (payload) => found(fs.read(dec.decode(payload.subarray(8)), readU32BE(payload, 0), readU32BE(payload, 4))),
     "fs/put": (payload) => { fs.put(...keyAndBytes(payload)); return EMPTY; },
     "fs/append": (payload) => { fs.append(...keyAndBytes(payload)); return EMPTY; },
     // -> [count u32]([len u32][key utf8])*

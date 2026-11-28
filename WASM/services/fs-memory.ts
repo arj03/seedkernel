@@ -3,7 +3,7 @@
 // target's store keeps. The per-app key rule is applied above it (`validatedFs`, fs.ts), so
 // what an app can reach does not depend on the backend.
 
-import { FilesFs, type RawFiles } from "./fs-files.js";
+import { FilesFs, type SyncRawFiles } from "./fs-files.js";
 
 /** The in-memory backend's total quota, so puts cannot grow process memory without
  *  bound, and its entry quota, since an empty value holds memory too. */
@@ -13,7 +13,7 @@ export const DEFAULT_MEMORY_FS_MAX_ENTRIES = 1 << 16;
 /** Whole files in a map. A write past either quota is refused as a full disk refuses one,
  *  before anything changes. Files are stored and read as copies, so callers can reuse
  *  their buffers. */
-export function memoryRawFiles(maxBytes = DEFAULT_MEMORY_FS_MAX_BYTES, maxEntries = DEFAULT_MEMORY_FS_MAX_ENTRIES): RawFiles {
+export function memoryRawFiles(maxBytes = DEFAULT_MEMORY_FS_MAX_BYTES, maxEntries = DEFAULT_MEMORY_FS_MAX_ENTRIES): SyncRawFiles {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 || !Number.isSafeInteger(maxEntries) || maxEntries < 0) {
     throw new Error("memory-fs: invalid quota");
   }

@@ -260,7 +260,10 @@ Apps import only `seedkernel-wasm` and `seedkernel-wasm/*`, as [`WASM/package.js
 
 **Platforms**
 - `./platform`, `./platform-web`, `./host-web.skb`: a host over a platform; the browser platform; the blob a page serves.
-- `./fs`, `./fs-memory`, `./fs-node`: the storage interface and its two backends.
+- `./fs`, `./fs-memory`, `./fs-node`, `./fs-idb`: the storage interface and its backends: memory,
+  a directory, and IndexedDB for a page (names and sizes held in memory, a value's bytes read
+  when asked for, `flush()` before a reload). A page passes the last as `standUp`'s `files`,
+  which holds the node's `dir` and its freshness marks.
 - `./socket-seam`, `./net-ws`, `./net-rtc`, `./peer-addr`: the socket interface a factory implements, `combineChannels`, WebSocket and WebRTC factories, and destination parsing.
 - `./ws.wasm`: the transport's WebSocket module, for a bundle of your own.
 
@@ -289,6 +292,8 @@ const app = await shell.install(new Uint8Array(await (await fetch("./example.skb
 const answer = await app.invoke(new Uint8Array());
 window.addEventListener("pagehide", () => shell.close(), { once: true });
 ```
+
+The store above is memory, gone with the page. For one that lasts, open `idbRawFiles(name)` (`./fs-idb`) before `standUp`, pass it as `files`, hold a Web Lock on `name` so one tab writes it, and `await files.flush()` before the page reloads itself.
 
 To network it, pass `transport` with `channels: combineChannels(new WsNetwork(), new RtcNetwork())`, register on a relay with the transport's `relay` op, and teach it the peers you meet with `addr`. The page holds the `RTCPeerConnection`s; signaling is the transport's. A console node has no WebRTC: it takes a UDP path to another console node and stays on the relay with a browser. An app that wants audio or video opens its own peer connection and signals it over its own protocol.
 

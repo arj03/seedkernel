@@ -13,7 +13,7 @@
 import type { EngineImports } from "./engine-realm.js";
 import type { SyncEngine } from "./sodium-engine.js";
 import type { PureModuleLoader } from "./bundle.js";
-import type { RawFiles } from "../services/fs-files.js";
+import type { SyncRawFiles } from "../services/fs-files.js";
 import type { RawDatagrams } from "../services/datagrams.js";
 import type { Bytes, Maybe } from "./util.js";
 
@@ -115,7 +115,7 @@ export interface EngineTable {
 
 /** Whole files by path: the node's store (services/fs-files.ts), and the operator's files
  *  (the key, the freshness marks and what the flags name, cli.ts). */
-export type PlatformFs = RawFiles;
+export type PlatformFs = SyncRawFiles;
 
 /** Byte streams (§12.1). Reads arrive through `events.deliver`, one per `resume`. */
 export interface PlatformNet {

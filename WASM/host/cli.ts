@@ -2,7 +2,7 @@
 // `--policy` (§14), remedies before the bundle (§12.5), which failures are fatal, and the
 // console output. A `CliHost` supplies only what differs per target.
 import { toHex, fromHex, isHex64, isRecord, errMessage, enc, dec, u8 } from "./util.js";
-import type { RawFiles } from "../services/fs-files.js";
+import type { SyncRawFiles } from "../services/fs-files.js";
 import { deriveNodeKey, type SubkeyCrypto, type Keypair } from "./subkeys.js";
 import type { JsonObject } from "./bundle.js";
 import { OpArgs, writeOp } from "./op-frame.js";
@@ -29,7 +29,7 @@ const CONTROL_FLAGS = new Set(["dir", "op", "app"]);
 /** The platform's files (abi.ts `PlatformFs`). A read returns `null` only for a missing
  *  file and throws otherwise, since an unreadable key file taken as a first boot would get
  *  a new identity written over it. Writes are atomic and private to this user. */
-export type CliFiles = Pick<RawFiles, "read" | "write">;
+export type CliFiles = Pick<SyncRawFiles, "read" | "write">;
 
 /** The platform under the operator flow. */
 export interface CliHost extends CliFiles {

@@ -18,14 +18,14 @@ import {
   TCP_KEEPALIVE_MS,
   TCP_LINGER_MS,
 } from "../services/net-limits.js";
-import { FilesFs } from "../services/fs-files.js";
+import { FilesFs, type RawFiles } from "../services/fs-files.js";
 import { DEFAULT_GUEST_DEADLINE_MS, DEFAULT_SCRATCH_SIZE, WASM_PAGE_BYTES } from "./wasm-limits.js";
 import { dec, enc, errMessage, u8 } from "./util.js";
 import { moduleShims, scratchModule } from "./pure-module.js";
 import { checkStagedHost, readHostBlob } from "./host-blob.js";
 import {
   PLATFORM_ABI,
-  type EngineTable, type HostBridge, type PlatformFs, type PlatformNet, type PlatformUdp,
+  type EngineTable, type HostBridge, type PlatformNet, type PlatformUdp,
 } from "./abi.js";
 
 /** A loader's primitives, as the globals of abi.ts, less what only the script's entry
@@ -33,7 +33,7 @@ import {
  *  passes to `standUp`. */
 export interface Platform {
   bridge: HostBridge;
-  fs: PlatformFs;
+  fs: RawFiles;
   net?: PlatformNet;
   udp?: PlatformUdp;
 }
@@ -46,6 +46,9 @@ export interface NodeSetup extends Pick<BootShellOptions, "identity" | "admit" |
   transport?: TransportOptions;
   /** Directory backing the `fs` service. */
   dir: string;
+  /** The files that directory is in, for this node alone: one store per identity, say.
+   *  Omit ⇒ the platform's. */
+  files?: RawFiles;
   /** Policy file contents (policy.ts). Omit ⇒ deny-all for ordinary apps. */
   policyJson?: string;
 }
@@ -236,12 +239,12 @@ const engineModules = (t: EngineTable): PureModuleLoader => ({
 
 /** The freshness store (§12.4) beside the data directory. An unreadable file fails the
  *  boot instead of dropping every mark and revocation. */
-export function freshnessStoreFor(files: PlatformFs, dir: string): FreshnessMarks {
+export async function freshnessStoreFor(files: RawFiles, dir: string): Promise<FreshnessMarks> {
   const path = freshnessPathFor(dir);
   let raw;
   // The operator's own file, so no cap.
   try {
-    raw = files.read(path, Number.MAX_SAFE_INTEGER);
+    raw = await files.read(path, Number.MAX_SAFE_INTEGER);
   } catch (e) { throw new Error(`freshness store: cannot read ${path}: ${errMessage(e)}`, { cause: e }); }
   return new FreshnessMarks(raw === null ? null : dec.decode(u8(raw)), (json) => files.write(path, enc.encode(json), true));
 }
@@ -267,11 +270,11 @@ export function platformHost({ bridge, fs: files, net, udp }: Platform): Platfor
     return bootShell({
       sodium, identity: cfg.identity, modules, admit,
       createRealm,
-      freshnessStore: freshnessStoreFor(files, cfg.dir),
+      freshnessStore: await freshnessStoreFor(cfg.files ?? files, cfg.dir),
       guestDeadlineMs: cfg.guestDeadlineMs,
       realmMemoryBytes: cfg.realmMemoryBytes,
       services: {
-        fs: new FilesFs(files, cfg.dir),
+        fs: new FilesFs(cfg.files ?? files, cfg.dir),
         // The network as configured: the blob's transport over the platform's sockets,
         // unless the caller brings its own.
         transport: cfg.transport && {

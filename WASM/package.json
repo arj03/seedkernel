@@ -45,6 +45,10 @@
       "types": "./build/services/fs-memory.d.ts",
       "default": "./build/services/fs-memory.js"
     },
+    "./fs-idb": {
+      "types": "./build/services/fs-idb.d.ts",
+      "default": "./build/services/fs-idb.js"
+    },
     "./fs-node": {
       "types": "./build/services/fs-node.d.ts",
       "default": "./build/services/fs-node.js"
@@ -116,6 +120,7 @@
   "devDependencies": {
     "@types/node": "^20.11.0",
     "assemblyscript": "0.28.14",
+    "fake-indexeddb": "6.2.8",
     "libsodium-sumo": "0.8.4",
     "libsodium-wrappers": "0.8.4",
     "typescript": "^5.4.0"

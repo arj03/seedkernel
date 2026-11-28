@@ -2,21 +2,21 @@
 // on every target. A platform supplies only whole-file primitives (`RawFiles`); the key
 // store above them (space accounting, crash-temp cleanup) is here.
 
-import type { Fs, FsStat } from "./fs.js";
+import type { Fs, FsStat, MaybePromise } from "./fs.js";
 import { FS_AVAILABLE_UNKNOWN } from "./fs.js";
-import { concatBytes, u8, type Bytes } from "../host/util.js";
+import { u8, type Bytes } from "../host/util.js";
 
-/** Whole files by path, as a platform offers them (host/abi.ts `PlatformFs`). Synchronous:
- *  the freshness marks are written inside install's commit window, which cannot await. */
+/** Whole files by path, as a platform offers them. Only reading a file's bytes may wait;
+ *  everything else answers in the call, since the freshness marks are written inside
+ *  install's commit window, which cannot await. */
 export interface RawFiles {
   /** Create a directory and its parents. */
   mkdir(dir: string): void;
   /** A whole file, or `null` when it is absent. One larger than `maxBytes`, or one that
-   *  cannot be read, throws. */
-  read(path: string, maxBytes: number): Bytes | null;
-  /** Up to `length` bytes of a file from `offset`, or `null` when it is absent. Only those
-   *  bytes are read. Optional: without it the store reads the whole file and slices it. */
-  readRange?(path: string, offset: number, length: number): Bytes | null;
+   *  cannot be read, throws or rejects. */
+  read(path: string, maxBytes: number): MaybePromise<Bytes | null>;
+  /** Up to `length` bytes of a file from `offset`, or `null` when it is absent. */
+  readRange(path: string, offset: number, length: number): MaybePromise<Bytes | null>;
   /** Write a whole file atomically and readable by this user alone, through a sibling temp
    *  file whose name starts with `~`; a crash can leave that file behind. `durable` also
    *  flushes the file to disk before the rename and then, as best it can, the directory,
@@ -27,8 +27,8 @@ export interface RawFiles {
   write(path: string, bytes: Uint8Array, durable?: boolean): void;
   /** Add bytes to the end of a file, creating it readable by this user alone when absent.
    *  Only the new bytes are written, so a crash can leave part of them, but never changes
-   *  what was there. Optional: without it the store reads the file and writes it whole. */
-  append?(path: string, bytes: Uint8Array): void;
+   *  what was there. */
+  append(path: string, bytes: Uint8Array): void;
   /** false when there was nothing to remove. */
   remove(path: string): boolean;
   /** A regular file's size, or -1 when there is none. */
@@ -37,6 +37,22 @@ export interface RawFiles {
   list(dir: string): string;
   /** Free bytes on the directory's volume, or -1 when the platform cannot tell. */
   available(dir: string): number;
+}
+
+/** Files whose reads answer in the call too: every loader's own (host/abi.ts `PlatformFs`),
+ *  and memory. */
+export interface SyncRawFiles extends RawFiles {
+  read(path: string, maxBytes: number): Bytes | null;
+  readRange(path: string, offset: number, length: number): Bytes | null;
+}
+
+/** A read that fails, by throwing or rejecting, answers null, as an absent key does. */
+function readOrNull(read: () => MaybePromise<Bytes | null>): MaybePromise<Uint8Array | null> {
+  const out = (b: Bytes | null) => (b === null ? null : u8(b));
+  try {
+    const r = read();
+    return r instanceof Promise ? r.then(out, () => null) : out(r);
+  } catch { return null; }
 }
 
 /** Marks a platform's temp files; `~` is outside the key charset. */
@@ -85,23 +101,12 @@ export class FilesFs implements Fs {
     return withTemps ? names : names.filter((n) => !n.startsWith(TMP_PREFIX));
   }
 
-  get(key: string): Uint8Array | null {
-    try {
-      const b = this.files.read(this.path(key), MAX_VALUE_BYTES);
-      return b === null ? null : u8(b);
-    } catch { return null; }
+  get(key: string): MaybePromise<Uint8Array | null> {
+    return readOrNull(() => this.files.read(this.path(key), MAX_VALUE_BYTES));
   }
   /** As `get`, a read that fails answers null. `length` is capped at what one call carries. */
-  read(key: string, offset: number, length: number): Uint8Array | null {
-    try {
-      const path = this.path(key), n = Math.min(length, MAX_VALUE_BYTES);
-      if (this.files.readRange) {
-        const b = this.files.readRange(path, offset, n);
-        return b === null ? null : u8(b);
-      }
-      const b = this.files.read(path, MAX_VALUE_BYTES);
-      return b === null ? null : u8(b).slice(offset, offset + n);
-    } catch { return null; }
+  read(key: string, offset: number, length: number): MaybePromise<Uint8Array | null> {
+    return readOrNull(() => this.files.readRange(this.path(key), offset, Math.min(length, MAX_VALUE_BYTES)));
   }
   put(key: string, bytes: Uint8Array): void {
     const path = this.path(key);
@@ -117,12 +122,7 @@ export class FilesFs implements Fs {
     this.scan();
     const old = Math.max(0, this.files.size(path));
     if (old + bytes.byteLength > MAX_VALUE_BYTES) throw new Error(`fs: ${key} would pass ${MAX_VALUE_BYTES} bytes`);
-    if (this.files.append) {
-      this.files.append(path, bytes);
-    } else {
-      const previous = this.files.read(path, MAX_VALUE_BYTES);
-      this.files.write(path, previous ? concatBytes([u8(previous), bytes]) : bytes);
-    }
+    this.files.append(path, bytes);
     this.used += bytes.byteLength;
   }
   size(key: string): number {

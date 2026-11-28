@@ -393,13 +393,28 @@ async function testFs() {
   const { mkdtempSync, rmSync, readdirSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join: pjoin } = await import("node:path");
-
-  // Every backend must satisfy the same contract. The third is a platform's files without a raw
-  // append or ranged read, as an embedder may supply them: the store then reads the whole value.
+  // Every backend must satisfy the same contract. Over files whose reads wait, as IndexedDB's
+  // do, the store answers those with a promise and the rest in the call.
   const { memoryRawFiles } = await imp("build/services/fs-memory.js");
+  await import("fake-indexeddb/auto");
+  const { idbRawFiles, deleteIdbFiles } = await imp("build/services/fs-idb.js");
   const backends = [
     { name: "MemoryFs", make: () => ({ fs: new MemoryFs(), cleanup: () => {} }) },
-    { name: "FilesFs without append", make: () => ({ fs: new FilesFs({ ...memoryRawFiles(), append: undefined, readRange: undefined }, "plain"), cleanup: () => {} }) },
+    {
+      name: "FilesFs over waiting reads",
+      make: () => {
+        const raw = memoryRawFiles();
+        const waiting = { ...raw, read: async (p, n) => raw.read(p, n), readRange: async (p, o, n) => raw.readRange(p, o, n) };
+        return { fs: new FilesFs(waiting, "plain"), cleanup: () => {} };
+      },
+    },
+    {
+      name: "IdbFs",
+      make: async () => {
+        const files = await idbRawFiles("fs-contract");
+        return { fs: new FilesFs(files, "fs"), cleanup: async () => { files.close(); await deleteIdbFiles("fs-contract"); } };
+      },
+    },
     {
       name: "NodeFs",
       make: () => {
@@ -410,23 +425,23 @@ async function testFs() {
   ];
 
   for (const { name, make } of backends) {
-    const { fs, cleanup } = make();
+    const { fs, cleanup } = await make();
     try {
       const bytes = new Uint8Array([1, 2, 3, 4, 5]);
       assert(fs.size("a.blk") < 0, `${name}: absent before put`);
       assertEqual(fs.size("a.blk"), -1, `${name}: size -1 when absent`);
-      assertEqual(fs.get("a.blk"), null, `${name}: get null when absent`);
+      assertEqual(await fs.get("a.blk"), null, `${name}: get null when absent`);
 
       fs.put("a.blk", bytes);
       assert(fs.size("a.blk") >= 0, `${name}: present after put`);
       assertEqual(fs.size("a.blk"), 5, `${name}: size reflects bytes`);
-      assert(bytesEqual(fs.get("a.blk"), bytes), `${name}: get round-trips`);
-      const read = fs.get("a.blk");
+      assert(bytesEqual(await fs.get("a.blk"), bytes), `${name}: get round-trips`);
+      const read = await fs.get("a.blk");
       const copy = read.slice();
       copy.fill(0);
       assert(bytesEqual(read, bytes), `${name}: returned bytes keep copying slice semantics`);
       read.fill(0);
-      assert(bytesEqual(fs.get("a.blk"), bytes), `${name}: a read owns its bytes independently of the store`);
+      assert(bytesEqual(await fs.get("a.blk"), bytes), `${name}: a read owns its bytes independently of the store`);
 
       fs.put("a.dsc", new Uint8Array([9]));
       fs.put("b.blk", new Uint8Array([7, 7]));
@@ -443,19 +458,94 @@ async function testFs() {
       // bytes where the platform can.
       fs.append("log", new Uint8Array([1, 2]));
       fs.append("log", new Uint8Array([3]));
-      assert(bytesEqual(fs.get("log"), new Uint8Array([1, 2, 3])), `${name}: append adds to the end`);
+      assert(bytesEqual(await fs.get("log"), new Uint8Array([1, 2, 3])), `${name}: append adds to the end`);
       // read: a range of a value, cut short at its end; null only when the value is absent.
-      assert(bytesEqual(fs.read("log", 1, 1), new Uint8Array([2])), `${name}: read returns the range`);
-      assert(bytesEqual(fs.read("log", 1, 100), new Uint8Array([2, 3])), `${name}: read stops at the end`);
-      assertEqual(fs.read("log", 5, 2)?.length, 0, `${name}: read past the end is empty`);
-      assertEqual(fs.read("nope", 0, 1), null, `${name}: read of an absent key is null`);
+      assert(bytesEqual(await fs.read("log", 1, 1), new Uint8Array([2])), `${name}: read returns the range`);
+      assert(bytesEqual(await fs.read("log", 1, 100), new Uint8Array([2, 3])), `${name}: read stops at the end`);
+      assertEqual((await fs.read("log", 5, 2))?.length, 0, `${name}: read past the end is empty`);
+      assertEqual(await fs.read("nope", 0, 1), null, `${name}: read of an absent key is null`);
       assertEqual(fs.stat().used, 1 + 2 + 3, `${name}: append counts only the new bytes`);
       let tooBig = false;
       try { fs.append("log", new Uint8Array((16 << 20) - 2)); } catch { tooBig = true; }
       assert(tooBig, `${name}: append refuses a value past 16 MiB`);
       assertEqual(fs.size("log"), 3, `${name}: a refused append leaves the value alone`);
     } finally {
-      cleanup();
+      await cleanup();
+    }
+  }
+
+  // IndexedDB keeps a file as fixed blocks: a ranged read fetches only the blocks it covers,
+  // and an append rewrites the last block instead of adding a record, in one task or many.
+  {
+    const BLOCK = 64 * 1024, db = "fs-blocks";
+    const fetched = [];
+    const getAll = IDBObjectStore.prototype.getAll;
+    IDBObjectStore.prototype.getAll = function (range, ...rest) {
+      if (range instanceof IDBKeyRange) fetched.push([range.lower[1], range.upper[1]]);
+      return getAll.call(this, range, ...rest);
+    };
+    const records = async () => {
+      const conn = await new Promise((resolve) => { const o = indexedDB.open(db); o.onsuccess = () => resolve(o.result); });
+      const n = await new Promise((resolve) => { const r = conn.transaction("blocks").objectStore("blocks").count(); r.onsuccess = () => resolve(r.result); });
+      conn.close();
+      return n;
+    };
+    const nextTask = () => new Promise((resolve) => setTimeout(resolve, 0));
+    const piece = (n, seed) => Uint8Array.from({ length: n }, (_, i) => (i * 31 + seed) & 0xff);
+    try {
+      let files = await idbRawFiles(db);
+      const parts = [];
+      const append = (path, bytes) => { files.append(path, bytes); parts.push(bytes); };
+      // 1500 appends of 100 bytes, a new task (and transaction) every 37, so most start on a
+      // partly filled block that must be read back.
+      for (let i = 0; i < 1500; i++) {
+        append("log", piece(100, i));
+        if (i % 37 === 36) await nextTask();
+      }
+      // One large append that spans blocks, then more small ones in the same task.
+      append("log", piece(3 * BLOCK + 7, 1));
+      append("log", piece(9, 2));
+      append("log", piece(BLOCK, 3));
+      await files.flush();
+      const want = new Uint8Array(Buffer.concat(parts));
+      assertEqual(files.size("log"), want.length, "IdbFs: size counts every append");
+      assertEqual(await records(), Math.ceil(want.length / BLOCK), "IdbFs: a file has one record per block, not per append");
+      assert(bytesEqual(await files.read("log", 1 << 24), want), "IdbFs: appends across tasks and blocks join in order");
+
+      for (const [offset, length] of [[0, 1], [BLOCK - 10, 20], [2 * BLOCK, BLOCK], [5 * BLOCK + 3, 2 * BLOCK], [want.length - 5, 100]]) {
+        fetched.length = 0;
+        const end = Math.min(want.length, offset + length);
+        assert(bytesEqual(await files.readRange("log", offset, length), want.subarray(offset, end)), `IdbFs: range ${offset}+${length} reads right`);
+        assertEqual(JSON.stringify(fetched), JSON.stringify([[Math.floor(offset / BLOCK), Math.floor((end - 1) / BLOCK)]]), `IdbFs: range ${offset}+${length} fetches only its blocks`);
+      }
+
+      // In one task: an append whose last block is still being read, then a write, then an
+      // append: the write wins and the late block read changes nothing.
+      files.write("mix", piece(BLOCK + 5, 4));
+      await files.flush();
+      files.append("mix", piece(10, 5));
+      files.write("mix", piece(7, 6));
+      files.append("mix", piece(3, 7));
+      // The same with a remove between.
+      files.write("gone", piece(BLOCK + 5, 8));
+      await files.flush();
+      files.append("gone", piece(10, 9));
+      assert(files.remove("gone"), "IdbFs: remove finds the file");
+      files.append("gone", piece(4, 10));
+      await files.flush();
+      assert(bytesEqual(await files.read("mix", 1 << 24), Uint8Array.from([...piece(7, 6), ...piece(3, 7)])), "IdbFs: a write replaces an append still reading its block");
+      assert(bytesEqual(await files.read("gone", 1 << 24), piece(4, 10)), "IdbFs: a remove drops an append still reading its block");
+
+      // What committed is what a new page opens.
+      files.close();
+      files = await idbRawFiles(db);
+      assertEqual(files.size("log"), want.length, "IdbFs: sizes survive a reopen");
+      assert(bytesEqual(await files.read("log", 1 << 24), want), "IdbFs: bytes survive a reopen");
+      assertEqual(files.size("mix"), 10, "IdbFs: a replaced file's size survives a reopen");
+      files.close();
+    } finally {
+      IDBObjectStore.prototype.getAll = getAll;
+      await deleteIdbFiles(db);
     }
   }
 
@@ -1086,15 +1176,15 @@ async function testWrongTypedStoreIsRefused() {
   const dataDir = pjoin(dir, "data");
   const path = freshnessPathFor(dataDir);
   try {
-    freshnessStoreFor(nodeRawFiles, dataDir); // genuine absence
+    await freshnessStoreFor(nodeRawFiles, dataDir); // genuine absence
     writeFileSync(path, "not json");
     let malformed = false;
-    try { freshnessStoreFor(nodeRawFiles, dataDir); } catch { malformed = true; }
+    try { await freshnessStoreFor(nodeRawFiles, dataDir); } catch { malformed = true; }
     assert(malformed, "Node refuses a malformed freshness file");
     rmSync(path);
     mkdirSync(path);
     let unreadable = false;
-    try { freshnessStoreFor(nodeRawFiles, dataDir); } catch { unreadable = true; }
+    try { await freshnessStoreFor(nodeRawFiles, dataDir); } catch { unreadable = true; }
     assert(unreadable, "Node refuses freshness read errors other than file-not-found");
   } finally {
     rmSync(dir, { recursive: true, force: true });

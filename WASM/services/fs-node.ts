@@ -1,12 +1,12 @@
-// Node's whole-file primitives (services/fs-files.ts `RawFiles`), and the `fs` store over
-// them (exported as `seedkernel-wasm/fs-node`). Synchronous, as `RawFiles` is on every
-// target: the Node platform's files, the operator's and the loader's slots included.
+// Node's whole-file primitives (services/fs-files.ts `SyncRawFiles`), and the `fs` store over
+// them (exported as `seedkernel-wasm/fs-node`). Synchronous, as every loader's files are:
+// the Node platform's, the operator's and the loader's slots included.
 
 import { randomBytes } from "node:crypto";
 import { appendFileSync, closeSync, fstatSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statfsSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
-import { FilesFs, type RawFiles } from "./fs-files.js";
+import { FilesFs, type SyncRawFiles } from "./fs-files.js";
 
 /** Flush a file (opened for writing, as Windows needs) or a directory to disk. */
 function flush(path: string, mode: "r+" | "r"): void {
@@ -19,7 +19,7 @@ function flush(path: string, mode: "r+" | "r"): void {
 const tempBeside = (path: string): string =>
   join(dirname(path), `~${basename(path)}.${randomBytes(6).toString("hex")}`);
 
-export const nodeRawFiles: RawFiles = {
+export const nodeRawFiles: SyncRawFiles = {
   mkdir(dir) { mkdirSync(dir, { recursive: true }); },
   read(path, maxBytes) {
     let fd: number;
