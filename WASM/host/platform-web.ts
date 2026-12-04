@@ -27,7 +27,7 @@ export { readHostBlob } from "./host-blob.js";
 const ERRNO_SUCCESS = 0, ERRNO_INVAL = 28, ERRNO_NOSYS = 52;
 
 /** The engine's WASI imports, answered as native answers them (native/qjs/qjs.go): the
- *  clock, and ENOSYS for everything else. */
+ *  clock and entropy, and ENOSYS for everything else. */
 function wasiImports(module: WebAssembly.Module, memory: () => WebAssembly.Memory): Record<string, () => number> {
   const fns: Record<string, (...args: never[]) => number> = {};
   for (const imp of WebAssembly.Module.imports(module)) {
@@ -42,7 +42,15 @@ function wasiImports(module: WebAssembly.Module, memory: () => WebAssembly.Memor
     new DataView(memory().buffer).setBigUint64(out, ns, true);
     return ERRNO_SUCCESS;
   }) as never;
-  fns.proc_exit = (() => { throw new Error("engine: proc_exit"); }) as never;
+  // The engine creates no runtime without entropy: it seeds the hash tables and Math.random.
+  fns.random_get = ((ptr: number, len: number): number => {
+    // getRandomValues fills at most 64 KiB per call.
+    for (let off = 0; off < len; off += 65536) {
+      crypto.getRandomValues(new Uint8Array(memory().buffer, ptr + off, Math.min(65536, len - off)));
+    }
+    return ERRNO_SUCCESS;
+  }) as never;
+  fns.proc_exit =(() => { throw new Error("engine: proc_exit"); }) as never;
   return fns as Record<string, () => number>;
 }
 

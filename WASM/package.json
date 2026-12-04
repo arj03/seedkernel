@@ -119,7 +119,7 @@
   },
   "devDependencies": {
     "@types/node": "^20.11.0",
-    "assemblyscript": "0.28.14",
+    "assemblyscript": "0.28.21",
     "fake-indexeddb": "6.2.8",
     "libsodium-sumo": "0.8.4",
     "libsodium-wrappers": "0.8.4",

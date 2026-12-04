@@ -28,7 +28,7 @@ wasi_sdk="${WASI_SDK:-/opt/wasi-sdk}"
 # every export the bridge needs, and the JS suite, which drives the realm ABI, and check
 # the patches still apply.
 quickjs_repo="https://github.com/quickjs-ng/quickjs"
-quickjs_pin="a71d444be5f72cb6b3418aff4f05cffb8af3690f"
+quickjs_pin="6ec23107805f2bec02cd06d70eceee037c6095b9"
 
 [ -d "$wasi_sdk" ] || { echo "no wasi-sdk at $wasi_sdk (set WASI_SDK)" >&2; exit 1; }
 command -v wasm-opt >/dev/null || { echo "wasm-opt not found (install binaryen)" >&2; exit 1; }

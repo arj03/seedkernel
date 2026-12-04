@@ -8,6 +8,7 @@ package qjs
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"sync"
@@ -213,7 +214,8 @@ const (
 var monotonicEpoch = time.Now()
 
 // instantiateWASI builds the WASI module the engine imports: every import refuses except
-// clock_time_get, which the Budget interrupt, performance.now and Date read. Signatures
+// clock_time_get, which the Budget interrupt, performance.now and Date read, and random_get,
+// which seeds the engine's hash tables and Math.random. Signatures
 // come from the module's own imports, so a new import is refused by construction.
 func instantiateWASI(ctx context.Context, r wazero.Runtime, probe func(string), imports []api.FunctionDefinition) error {
 	b := r.NewHostModuleBuilder(wasiModule)
@@ -230,8 +232,8 @@ func instantiateWASI(ctx context.Context, r wazero.Runtime, probe func(string), 
 	return err
 }
 
-// InstantiateWASI answers a module's WASI imports in r as a realm's are answered: the clock,
-// and nothing else. For an embedder instantiating qjs.wasm itself (the engine table).
+// InstantiateWASI answers a module's WASI imports in r as a realm's are answered: the clock
+// and entropy, and nothing else. For an embedder instantiating qjs.wasm itself (the engine table).
 func InstantiateWASI(ctx context.Context, r wazero.Runtime, imports []api.FunctionDefinition) error {
 	return instantiateWASI(ctx, r, nil, imports)
 }
@@ -254,13 +256,15 @@ func trapImports(ctx context.Context, r wazero.Runtime, module string, imports [
 	return err
 }
 
-// wasiFunc is one syscall: clock_time_get, ENOSYS, or a panic for a void import
+// wasiFunc is one syscall: clock_time_get, random_get, ENOSYS, or a panic for a void import
 // (proc_exit). probe, when set, records the call.
 func wasiFunc(name string, hasResult bool, probe func(string)) api.GoModuleFunc {
 	var fn api.GoModuleFunc
 	switch {
 	case name == "clock_time_get":
 		fn = clockTimeGet
+	case name == "random_get":
+		fn = randomGet
 	case !hasResult:
 		fn = func(context.Context, api.Module, []uint64) {
 			panic("qjs: realm called void WASI import " + name)
@@ -275,6 +279,18 @@ func wasiFunc(name string, hasResult bool, probe func(string)) api.GoModuleFunc 
 		probe(name)
 		fn(ctx, mod, stack)
 	}
+}
+
+// randomGet implements random_get from the OS. The engine creates no runtime without it,
+// since a guessable seed would let a script choose colliding hash keys.
+func randomGet(_ context.Context, mod api.Module, stack []uint64) {
+	buf, ok := mod.Memory().Read(api.DecodeU32(stack[0]), api.DecodeU32(stack[1]))
+	if !ok {
+		stack[0] = wasiErrnoFault
+		return
+	}
+	rand.Read(buf)
+	stack[0] = 0
 }
 
 // clockTimeGet implements clock_time_get for CLOCK_REALTIME and CLOCK_MONOTONIC.

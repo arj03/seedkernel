@@ -6,10 +6,11 @@ import (
 )
 
 // TestWASIStubsAreUnreachable checks a runtime's WASI imports: every import but the clock
-// is a refusing stub (instantiateWASI), and nothing in a bare quickjs-ng context reaches
-// one, except wasi-libc's allocator setup, which asks for entropy once at construction and
-// uses a fixed value when refused. The clock is the positive control: it is the one import
-// a realm uses, so recording it shows the probe works; anything else recorded fails.
+// and entropy is a refusing stub (instantiateWASI), and nothing in a bare quickjs-ng context
+// reaches one. Entropy is read only at construction, by wasi-libc's allocator setup and the
+// engine's hash and Math.random seeds. The clock is the positive control: it is the one
+// import a realm uses afterwards, so recording it shows the probe works; anything else
+// recorded fails.
 func TestWASIStubsAreUnreachable(t *testing.T) {
 	var reached []string
 	probe := func(name string) { reached = append(reached, name) }
@@ -35,8 +36,8 @@ func TestWASIStubsAreUnreachable(t *testing.T) {
 	}
 	defer rt.Close()
 	c := rt.Context()
-	// Construction reads the clock (the context's random seed, JS_AddPerformance), and
-	// wasi-libc's _initialize asks for entropy.
+	// Construction reads the clock (JS_AddPerformance) and entropy (wasi-libc's _initialize,
+	// and the runtime's hash seed and each context's Math.random state).
 	only("construction", "clock_time_get", "random_get")
 
 	// Check a JS call reaches the probe before trusting a quiet one.

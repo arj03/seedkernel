@@ -16,7 +16,7 @@ script, and nothing more.
   buffer only, with the per-call work (arming the deadline, draining jobs, the
   host-call ledger) compiled in rather than interpreted.
 - **`qjs.wasm`** — the shim and the realm ABI linked against the engine, checked in
-  (~1.25 MiB). The host blob carries it (`WASM/scripts/build-host-blob.mjs`), and
+  (~635 KiB). The host blob carries it (`WASM/scripts/build-host-blob.mjs`), and
   `npm run build` copies it to `WASM/browser/` for the JS targets, so a clone builds
   with nothing but Go and Node.
 
@@ -68,7 +68,7 @@ No realm reaches the host through the engine itself. The build links no quickjs-
 no std/os/bjson modules and none of their globals — and sets no module loader, so there
 is nothing to import and no module name that resolves. The engine's WASI imports are
 answered by `instantiateWASI` with stubs that refuse everything but `clock_time_get`,
-which the engine's own clock reads. `wasi_test.go` pins that nothing reaches another
-stub — but for wasi-libc's allocator setup, which asks for entropy once and settles for
-a fixed value when refused — and `../guest_confinement_test.go` pins the missing
-globals and modules.
+which the engine's own clock reads, and `random_get`, which seeds its hash tables and
+`Math.random` at construction (the engine creates no runtime without it).
+`wasi_test.go` pins that nothing reaches another stub, and
+`../guest_confinement_test.go` pins the missing globals and modules.
