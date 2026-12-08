@@ -1,7 +1,7 @@
-// Admission predicate (§12.5): a pure function of the verified bundle, asked once for an
-// ordinary app between verifyBundle and slot construction. The host gates (revocation,
-// freshness) run before it for every bundle, transport included, and again at commit,
-// since what they read may have changed by then. Ordinary apps default to deny-all.
+// Admission predicate (§12.5): a pure function of the verified bundle, asked once per
+// install between verifyBundle and slot construction; only the boot transport skips it.
+// The host gates (revocation, freshness) run before it for every bundle and again at
+// commit, since what they read may have changed by then. The default is deny-all.
 
 import { errMessage, isHex64, isRecord, toHex } from "./util.js";
 import { type FreshnessStore, type VerifiedBundle } from "./bundle.js";
@@ -10,7 +10,7 @@ import { type FreshnessStore, type VerifiedBundle } from "./bundle.js";
  *  reject with a reason. */
 export type Admit = (v: VerifiedBundle) => boolean | Promise<boolean>;
 
-/** The default: a node with no configured predicate refuses every ordinary app install. */
+/** The default: a node with no configured predicate refuses every install. */
 export const denyAll: Admit = () => false;
 
 /** Any verified bundle is admitted. The shell still applies its own gates first. */
@@ -36,8 +36,7 @@ export function authorAllowlist(authors: string[]): Admit {
   return (v) => set.has(toHex(v.author));
 }
 
-/** Parse the app-author policy, `{ "authors": ["<hex>"] }`. Link authorization comes from
- *  boot selection or explicit owner replacement, never from this file. */
+/** Parse the author policy, `{ "authors": ["<hex>"] }`. */
 export function parsePolicy(json: string): Admit {
   let raw: unknown;
   try { raw = JSON.parse(json); }
@@ -52,7 +51,7 @@ export function parsePolicy(json: string): Admit {
   return authorAllowlist(raw.authors);
 }
 
-/** An absent policy admits no apps. Transport selection is a separate decision. */
+/** An absent policy admits nothing. */
 export function policyFromJson(json: string | null | undefined): Admit {
   return json ? parsePolicy(json) : denyAll;
 }

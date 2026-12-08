@@ -122,7 +122,7 @@ A guest is a plain script with the engine's built-ins and the globals `host`, `H
 
 `bootShell(opts)` is the one node assembly: it stands the host up, installs the transport if asked, and returns a `Shell`. Every client reaches it, directly or through a wrapper: `bootNodeShell` is Node's convenience with its adapters and a data directory, a page calls a platform host's `standUp`, and the CLI calls the same. There is no layer beneath it to reach: transport selection, the services a node offers and load order are part of standing a node up, not steps a caller may skip.
 
-Every field but `sodium` and `identity` has a default, so you state only what you own. An absent `admit` refuses every ordinary app (§12.5).
+Every field but `sodium` and `identity` has a default, so you state only what you own. An absent `admit` refuses every install but the boot's transport (§12.5).
 
 `services` names what the node offers beyond `identity` and `timer`, which every node has. A service left out is not offered, and a bundle requiring it does not install:
 
@@ -139,9 +139,9 @@ import { policyFromJson } from "seedkernel-wasm/shell-core";
 
 const appAuthor = "<approved app author id in hex>";
 const basePolicy = policyFromJson(JSON.stringify({ authors: [appAuthor] }));
-// Each pinned claim names the one author:app allowed to hold it; null reserves it from all apps.
+// Each pinned claim names the one author:app allowed to hold it.
 const protocolOwners = new Map([["private-chat", `${appAuthor}:private-chat`]]);
-const serviceOwners = new Map([["private-chat-local", `${appAuthor}:private-chat`], ["_net", null]]);
+const serviceOwners = new Map([["private-chat-local", `${appAuthor}:private-chat`]]);
 
 const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const approvedClaims = (v) => {
@@ -153,7 +153,7 @@ const approvedClaims = (v) => {
 const admit = async (v) => (await basePolicy(v)) && approvedClaims(v);   // bootShell({ ..., admit })
 ```
 
-A transport requires `link` and bypasses the predicate (§12.5), so pinning `_net` to nobody stops an ordinary app from claiming it. Where a user decides what to install, show the bundle's `guestRequires` and `protocols`: admitting is the whole permission (§14).
+A replacement transport passes the same predicate, so list its author too. Where a user decides what to install, show the bundle's `guestRequires` and `protocols`: admitting is the whole permission (§14).
 
 ### Installing, replacing and calling
 
@@ -222,7 +222,7 @@ seedkernel --policy ./allowed-keys.json --dir ./data --key ./node.key \
      [--host ./host.skb] [--host-updates off|next|now]
 ```
 
-- **`--policy`** is `{ "authors": ["<64 hex author id>", …] }`. Without it, every app install is refused; an enabled transport still runs. Malformed ids, unknown keys and bad JSON fail boot.
+- **`--policy`** is `{ "authors": ["<64 hex author id>", …] }`. Without it, every install is refused, a replacement transport included; the boot's transport still runs. Malformed ids, unknown keys and bad JSON fail boot.
 - **`--dir`** (default `./data`) is the data directory; **`--key`** (default `./seedkernel.key`) the 32-byte master seed, created on first run with owner-only permissions.
 - **`--listen [label=][tcp://|udp://]host:port,…`** binds one listener per entry, labelled with its kind when unnamed; IPv6 goes in brackets. The label reaches the transport unread, which reads `ws` as WebSocket and a `udp` listener labelled `quic` as a QUIC listener (`--listen quic=udp://:7000`).
 - **`--transport`** boots a transport bundle from disk instead of the built-in one; a relay node runs seedrelay's this way. **`--transport-config`** is a JSON object that becomes the transport's `LOCAL`.

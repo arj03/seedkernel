@@ -197,7 +197,7 @@ export async function runCli(host: CliHost): Promise<CliResult> {
     throw new Error(`--op: no node is serving ${dir}, and without --bundle there is no app to boot`);
   }
   const policyPath = args.get("policy");
-  // An absent policy denies ordinary apps; the boot transport needs no entry in it.
+  // An absent policy denies every install; the boot transport needs no entry in it.
   const policyJson = policyPath === undefined
     ? undefined
     : dec.decode(mustRead(host, policyPath, "--policy"));

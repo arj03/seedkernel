@@ -210,8 +210,8 @@ await test("cross-author replacement works at the slot ceiling", async () => {
 });
 
 await test("transport author can change only through replacement of its current owner", async () => {
-  let asks = 0;
-  const n = await node({ transport: { bundle: linkBundle(alice) }, admit: () => { asks++; return true; } });
+  let allowed = true;
+  const n = await node({ transport: { bundle: linkBundle(alice) }, admit: () => allowed });
   // Bob's transport under a label of its own, so what refuses it below is the binding
   // rule and not the label Alice's transport holds.
   const bobLink = (version = 1) => linkBundle(bob, version, { app: "bob-transport" });
@@ -224,11 +224,14 @@ await test("transport author can change only through replacement of its current 
     await assert.rejects(n.shell.install(bobLink()), /claim 'link' is already held by 'transport'/);
     await n.shell.install(bundle(carol, "chat"));
     await assert.rejects(n.shell.install(bobLink(), { replaces: "chat" }), /claim 'link' is already held by 'transport'/);
+    // Naming the holder hands over its slot; the predicate still decides the author.
+    allowed = false;
+    await assert.rejects(n.shell.install(bobLink(), { replaces: standing }), /admission/);
+    allowed = true;
     await n.shell.install(bobLink(), { replaces: standing });
     assert.equal(n.shell.resolve("_net"), "bob-transport");
     assert.equal(n.shell.uninstall(standing), false);
     assert.equal(n.transport.available(), true);
-    assert.equal(asks, 1, "only the ordinary app requested app consent");
     n.store.set(alice.id, "transport", 10);
     await assert.rejects(n.shell.install(linkBundle(alice, 9), { replaces: "bob-transport" }), /downgrade/);
     n.store.revoke(alice.id);

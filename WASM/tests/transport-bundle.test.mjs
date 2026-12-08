@@ -135,6 +135,8 @@ function transportBundleAt(version, keys, guestSource, guestConfig = TRANSPORT_A
 // reaches a handler on the other.
 const appAuthor = makeAuthor(sodium);
 const appAuthorHex = Buffer.from(appAuthor.id).toString("hex");
+// Signs the cross-author upgrade below; a replacement transport passes the predicate too.
+const replacementKeys = makeAuthor(sodium);
 
 // `transport.config` becomes `LOCAL` (§12.6.3).
 {
@@ -173,7 +175,7 @@ async function request(app, to, payload) {
 async function makeNode(channels, listen, freshnessStore = new FreshnessMarks()) {
   const identity = generateKeyPair();
   const policy = policyFromJson(JSON.stringify({
-    authors: [appAuthorHex],
+    authors: [appAuthorHex, transportAuthor, Buffer.from(replacementKeys.id).toString("hex")],
   }));
   const transportOptions = { channels, listen, bundle: transportBlob };
   // Open, since this suite is about the bundle's load and replacement; the default gate is
@@ -184,8 +186,7 @@ async function makeNode(channels, listen, freshnessStore = new FreshnessMarks())
   // address-book updates during replacement deterministic to test.
   const realmControl = { pauseNext: null };
   // bootShell installs the selected transport at boot; every candidate below replaces
-  // its current owner explicitly (§12.5), so each install exercises replacement and the
-  // freshness rule, not app admission.
+  // its current owner explicitly (§12.5).
   const { shell, transport } = await bootShell({
     sodium, identity,
     modules: new ModuleTable(),
@@ -243,7 +244,6 @@ const configured = new Promise((resolve) => { candidateConfigured = resolve; });
 let publishCandidate;
 const publish = new Promise((resolve) => { publishCandidate = resolve; });
 a.realmControl.pauseNext = async () => { candidateConfigured(); await publish; };
-const replacementKeys = makeAuthor(sodium);
 const upgrading = reinstallTransport(a, transportBundleAt(2, replacementKeys));
 await configured;
 // An address added during replacement goes to whoever owns `_net` right now: still the

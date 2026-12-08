@@ -71,7 +71,7 @@ export function createSlotTable<S extends Slot>(maxSlots = DEFAULT_MAX_APP_SLOTS
           const claimant = book.get(claim);
           if (claimant && claimant !== replacement)
             throw new Error(`shell: ${audience} claim '${claim}' is already held by '${labelOf(claimant)}' — install with { replaces: '${labelOf(claimant)}' } to take it over`);
-          // An occupied service carries authority no app policy grants (§12.5).
+          // An occupied service carries authority no policy grants (§12.5).
           if (!claimant && book === occupied && !selected)
             throw new Error(`shell: "${claim}" is taken only by the boot's transport selection, or by an install replacing its current holder`);
         }

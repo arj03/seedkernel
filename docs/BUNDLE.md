@@ -90,11 +90,11 @@ Versions are an author's own count (§5). The transport is keyed like any bundle
 
 ## 12.5 The admission policy
 
-Every install passes two gates, revocation then freshness, and then, for an ordinary app, the operator's predicate. A transport skips the predicate: `link` is granted only by the operator's boot selection or by replacing the slot that holds it.
+Every install passes two gates, revocation then freshness, and then the operator's predicate, except the boot's transport, which the operator selected. The predicate decides authors, never `link`, which goes only to the boot's selection or to a replacement of the slot holding it.
 
 **The gates are the host's because they are invariants, not posture.** A node that admits every author still has a downgrade guard and still honours revocation, and so does an interactive dialog that always says yes. Revocation comes first so a written-off key never reaches a consent prompt. Both gates run again at commit, in case a newer version landed or the author was revoked while the candidate was being built.
 
-**The predicate is a pure function of the verified bundle**: it admits, rejects, or throws a reason, and may be asynchronous. An author allowlist, an interactive consent dialog and admit-all are all instances of it, and further checks compose as ordinary functions; the embedder supplies it (§12.8). With none, every app is refused. Verification is split from construction so a client can show a bundle's author and metadata and wait for consent before any realm or module exists. There is no per-module check: trusting an author means trusting everything they signed together.
+**The predicate is a pure function of the verified bundle**: it admits, rejects, or throws a reason, and may be asynchronous. An author allowlist, an interactive consent dialog and admit-all are all instances of it, and further checks compose as ordinary functions; the embedder supplies it (§12.8). With none, every install is refused. Verification is split from construction so a client can show a bundle's author and metadata and wait for consent before any realm or module exists. There is no per-module check: trusting an author means trusting everything they signed together.
 
 **Contests are not gates.** The same manifest is admissible on a node where nothing holds its names, so whether a label, a claim or `link` is free is a question about the node, answered by the slot table (§12.10) and, for a label, by its owner. Keeping it out of the predicate is what keeps the predicate a pure function of the bundle.
 
@@ -103,7 +103,7 @@ Every install passes two gates, revocation then freshness, and then, for an ordi
 ### Install and replacement
 
 - **An install with no `replaces` takes a free label** that no other author owns. A bundle whose `app` is already installed is refused by name, whoever authored it, and so is one requiring `link`.
-- **An install naming `replaces: app` takes over that slot atomically**, across authors and labels. An app candidate still needs the predicate. A candidate requiring `link` is admitted only if the slot it replaces holds `link`, so replacing an ordinary app can never acquire raw sockets. With nothing running under the label, `replaces` may name only the candidate's own label, which it takes from its owner.
+- **An install naming `replaces: app` takes over that slot atomically**, across authors and labels. A candidate requiring `link` takes it only if the slot it replaces holds `link`, so replacing an ordinary app can never acquire raw sockets. With nothing running under the label, `replaces` may name only the candidate's own label, which it takes from its owner.
 - **A replacement takes its predecessor's label and claims, never anyone else's.** Claims the new manifest drops are released. The target is captured when the install starts and checked again at commit, so a concurrent update or uninstall fails the stale one. Any failure leaves the current owner running.
 
 `replaces` is the only way to displace a slot or hand a label to another author, so an app's own next version and a different author's candidate take the same path. What changes hands is always something the operator named, never a coincidence of keys, and two concurrent installs of one app get a refusal rather than a silent winner. The fs and signing scopes follow the label and the freshness mark follows the author (§5).

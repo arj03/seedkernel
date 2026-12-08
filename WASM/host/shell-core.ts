@@ -160,8 +160,8 @@ export interface BootShellOptions {
    *  `HOST.identity`; the handshake and `identity/sign` both sign with it, and the
    *  ML-DSA-65 half of `identity/sign-hybrid` derives from it. */
   identity: Keypair;
-  /** Admission for ordinary apps; deny-all when absent. `link` is authorized only by boot
-   *  selection or by replacing its holder. Host gates apply to every bundle. */
+  /** Admission for every install but the boot transport; deny-all when absent. It never
+   *  grants `link`. Host gates apply to every bundle. */
   admit?: Admit;
   services?: NodeServices;
   /** Persisted bundle-freshness store (§12.4). Default: in-memory `FreshnessMarks`. */
@@ -216,7 +216,7 @@ export async function bootShell(opts: BootShellOptions): Promise<BootResult> {
   const freshnessStore = opts.freshnessStore ?? new FreshnessMarks();
   const net = offered.transport;
   const netHost = net ? new TransportHost(net) : null;
-  const appAdmit = opts.admit ?? denyAll;
+  const admit = opts.admit ?? denyAll;
   let closed = false;
 
   const table = createSlotTable<AppSlot>();
@@ -428,11 +428,10 @@ export async function bootShell(opts: BootShellOptions): Promise<BootResult> {
     // naming it, or the boot's transport selection (§12.5).
     const takesLabel = bootTransport || load.replaces === v.manifest.app;
     checkHostGates(v, freshnessStore);
-    // Who may take `link` is decided by the slot table (boot selection or holder
-    // replacement), never by the admission predicate.
-    const links = reachesLink(v.manifest);
-    if (bootTransport && !links) throw new Error('shell: the boot transport must require "link"');
-    if (!links && !(await appAdmit(v))) throw new Error("bundle: rejected by admission predicate");
+    // The predicate admits every install but the boot transport, which the operator
+    // selected. Admission never grants `link`; the slot table decides that (§12.5).
+    if (bootTransport && !reachesLink(v.manifest)) throw new Error('shell: the boot transport must require "link"');
+    if (!bootTransport && !(await admit(v))) throw new Error("bundle: rejected by admission predicate");
     const loaded: LoadedBundle = {
       manifest: v.manifest, author: v.author, authorKeys: v.authorKeys,
       guestSource: v.guestSource,

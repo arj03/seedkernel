@@ -27,18 +27,18 @@ func TestPolicyRejectsForeignAuthor(t *testing.T) {
 	}
 }
 
-// Trusting an app author cannot appoint that author as the transport.
+// Trusting an author cannot appoint it as the transport.
 func TestAppPolicyCannotInstallTransport(t *testing.T) {
 	bootRealmIn(t, t.TempDir())
 	author := testAuthor(t)
 	startShell(t, authorsPolicy(author.id()), nil)
 	linkBundle, _ := writeBundle(t, author, "linkapp", 1, "", []string{"link"})
 	if status := loadBundle(linkBundle); !strings.Contains(status, "claim 'link' is already held") {
-		t.Fatalf("app policy must not appoint a transport: %s", status)
+		t.Fatalf("policy must not appoint a transport: %s", status)
 	}
 	appBundle, _ := writeTestBundle(t, author, "ordinary", 1)
 	if status := loadBundle(appBundle); !strings.HasPrefix(status, "ordinary v1") {
-		t.Fatalf("app policy must still admit ordinary apps: %s", status)
+		t.Fatalf("policy must still admit ordinary apps: %s", status)
 	}
 }
 

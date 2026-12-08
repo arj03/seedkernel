@@ -49,7 +49,7 @@ export interface NodeSetup extends Pick<BootShellOptions, "identity" | "admit" |
   /** The files that directory is in, for this node alone: one store per identity, say.
    *  Omit ⇒ the platform's. */
   files?: RawFiles;
-  /** Policy file contents (policy.ts). Omit ⇒ deny-all for ordinary apps. */
+  /** Policy file contents (policy.ts). Omit ⇒ deny-all. */
   policyJson?: string;
 }
 
