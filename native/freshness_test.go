@@ -65,8 +65,7 @@ func TestBundleFreshnessPersistsAcrossReboot(t *testing.T) {
 		t.Fatalf("v2 after reboot: expected a downgrade refusal, got: %s (mark did not survive the reboot)", status)
 	}
 	// An equal-version reinstall (v3) and a newer version (v4) both pass; v4 advances the
-	// mark. Each gets its own boot: an install without `replaces` needs a free slot, and
-	// this tests the reboot path, not in-place replacement.
+	// mark. Each gets its own boot, since this tests the reboot path, not in-place update.
 	if status := load(3); !strings.HasPrefix(status, "testapp v3") {
 		t.Fatalf("v3 after reboot: %s", status)
 	}

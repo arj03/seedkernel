@@ -110,10 +110,10 @@ func TestOneSlotPerLabel(t *testing.T) {
 	if out, err := invokeBundle(keyA, []byte("A")); err != nil || string(out) != "A" {
 		t.Fatalf("author A's slot did not run through `%s`: %q, %v", keyA, out, err)
 	}
-	// B under A's label is refused by name, even claiming an id of its own.
+	// B under A's label is refused by owner, even claiming an id of its own.
 	sameLabel := writeBundleFile(t, "ownedapp",
 		bundleEnvelope(t, authorB, claimManifest(t, "ownedapp", "ownedapp-b"), stubGuestSrc, forwarderWasm))
-	if status := loadBundle(sameLabel); !strings.Contains(status, "'ownedapp' is already installed") {
+	if status := loadBundle(sameLabel); !strings.Contains(status, "'ownedapp' belongs to author") {
 		t.Fatalf("a second author under a standing label must be refused by name: %s", status)
 	}
 	// B under a label of its own, contesting A's claim, is refused by name too.

@@ -159,22 +159,18 @@ A replacement transport passes the same predicate, so list its author too. Where
 
 `shell.install(blob, options)` returns an **`AppHandle`**: the verified manifest and author, the app's fs view, and an `invoke` bound to that slot. Keep the handle; an upgrade stands a new slot and returns a new handle, and the old one rejects once its slot is gone. The options are:
 
-- `replaces`: the app label of the slot this install retires, or of a label nothing runs under that this install takes from its owner (§12.5). Without it, the label must be free and not owned by another author: the author that last installed a label owns it across uninstall, revocation and restart.
+- `replaces`: the app label of the slot this install hands over, or of a label nothing runs under that this install takes from its owner (§12.5). Without it, the install takes the bundle's own label if no other author owns it, so an update is a plain install: the author that last installed a label owns it across uninstall, revocation and restart. `shell.owner(label)` reads that author, so an embedder can ask its user before a handover.
 - `localConfig`: the guest's `LOCAL`, unsigned and passed unchanged.
 - `realmMemoryBytes`, `guestDeadlineMs`: this install's heap and deadline, overriding the node's.
 - `onInbound(claim, sender, answer, oneWay)`: called once a peer request to this slot is answered, for observation only. `oneWay` says the sender wanted no reply, so the answer reaches nobody else. It exists because the transport consumes the answer, so an embedder that must paint what its app just answered (seedshell relaying render bytes to an app's view, for one-way frames) has no other path to it.
 
 ```js
-// Upgrade an app: name the slot it retires.
-await shell.install(newChatBlob, { replaces: "chat", localConfig: chatConfig });
+// First install or update: another author's bundle under an owned label is refused.
+await shell.install(newChatBlob, { localConfig: chatConfig });
 
-// Replace the transport: find the slot holding its service id.
+// Hand the transport to another author: name the slot holding its service id.
 const old = shell.resolve(TRANSPORT_SERVICE);
 await shell.install(newTransportBlob, { replaces: old, localConfig: transportConfig });
-
-// First install or upgrade: the label is in the signed manifest, so it is known up front.
-const label = verifyBundle(sodium, blob).manifest.app;
-await shell.install(blob, { replaces: installed.has(label) ? label : undefined });
 ```
 
 A transport replacement keeps the node identity and listeners and discards links, session keys and the address book, so supply its configuration again (§12.10).

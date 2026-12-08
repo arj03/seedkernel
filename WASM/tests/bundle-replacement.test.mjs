@@ -71,8 +71,8 @@ await test("another author keeping the label takes its data and signing scope, b
     old.fs.put("history", Uint8Array.of(42));
     const msg = Uint8Array.of(7, 7);
     const sig = await n.records[0].seam("identity/sign", msg);
-    // One slot per label: a second author's `chat` installs only by replacing the current one.
-    await assert.rejects(n.shell.install(bundle(bob, "chat", 1, reach)), /'chat' is already installed/);
+    // A second author's `chat` installs only by naming the label it takes over.
+    await assert.rejects(n.shell.install(bundle(bob, "chat", 1, reach)), /'chat' belongs to author/);
     const next = await n.shell.install(bundle(bob, "chat", 1, reach), { replaces: "chat" });
     assert.equal(next.appScope, old.appScope);
     assert.deepEqual(next.fs.get("history"), Uint8Array.of(42));
@@ -99,7 +99,7 @@ await test("a label stays its author's after uninstall and restart, and changes 
     await assert.rejects(n.shell.install(bundle(bob, "chat", 1, reach), { replaces: "other" }), /not installed/);
     const next = await n.shell.install(bundle(bob, "chat", 1, reach), { replaces: "chat" });
     assert.deepEqual(next.fs.get("history"), Uint8Array.of(42));
-    assert.equal(toHex(n.store.owner("chat")), toHex(bob.id));
+    assert.equal(toHex(n.shell.owner("chat")), toHex(bob.id));
     saved = n.store.serialize();
   } finally { n.shell.close(); }
   // A restart reads the owner back: the next process is no free-for-all.
@@ -118,7 +118,7 @@ await test("revocation leaves its labels owned, so a new key takes one through r
     await assert.rejects(n.shell.install(bundle(bob, "chat")), /belongs to author/);
     await n.shell.install(bundle(bob, "chat"), { replaces: "chat" });
     assert.equal(n.shell.resolve("chat"), null);
-    assert.equal(toHex(n.store.owner("chat")), toHex(bob.id));
+    assert.equal(toHex(n.shell.owner("chat")), toHex(bob.id));
   } finally { n.shell.close(); }
 });
 
@@ -217,13 +217,17 @@ await test("transport author can change only through replacement of its current 
   const bobLink = (version = 1) => linkBundle(bob, version, { app: "bob-transport" });
   try {
     const standing = n.shell.resolve("_net");
-    // The installed transport's label is taken like any other, so its next version
-    // arrives by replacement; a different label requiring `link` is refused by the
-    // binding rule, before it can contest the holder's service id.
-    await assert.rejects(n.shell.install(linkBundle(alice, 2)), /is already installed/);
+    // The owner updates its transport in place. Another author under the same label is
+    // refused by owner, and a different label requiring `link` by the binding rule,
+    // before it can contest the holder's service id.
+    await n.shell.install(linkBundle(alice, 2));
+    assert.equal(n.shell.resolve("_net"), standing);
+    await assert.rejects(n.shell.install(linkBundle(bob)), /belongs to author/);
     await assert.rejects(n.shell.install(bobLink()), /claim 'link' is already held by 'transport'/);
     await n.shell.install(bundle(carol, "chat"));
     await assert.rejects(n.shell.install(bobLink(), { replaces: "chat" }), /claim 'link' is already held by 'transport'/);
+    await assert.rejects(n.shell.install(bundle(carol, "chat", 2, { guestRequires: ["link"] })),
+      /claim 'link' is already held by 'transport'/, "an app's own update cannot gain link");
     // Naming the holder hands over its slot; the predicate still decides the author.
     allowed = false;
     await assert.rejects(n.shell.install(bobLink(), { replaces: standing }), /admission/);
@@ -237,10 +241,8 @@ await test("transport author can change only through replacement of its current 
     n.store.revoke(alice.id);
     await assert.rejects(n.shell.install(linkBundle(alice, 11), { replaces: "bob-transport" }), /revoked/);
     assert.equal(n.shell.resolve("_net"), "bob-transport");
-    // A version that drops `link` is no back door either: the label is taken, so taking
-    // it over needs the same explicit replacement as any other app.
-    await assert.rejects(n.shell.install(bundle(bob, "bob-transport", 2)), /is already installed/);
-    await n.shell.install(bundle(carol, "offline", 1, { services: ["offline"] }), { replaces: "bob-transport" });
+    // The owner's next version may drop `link`.
+    await n.shell.install(bundle(bob, "bob-transport", 2));
     assert.equal(n.transport.available(), false, "dropping link releases the driver");
     assert.equal(n.shell.resolve("_net"), null);
   } finally { n.shell.close(); }

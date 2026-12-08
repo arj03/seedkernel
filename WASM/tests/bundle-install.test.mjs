@@ -214,18 +214,9 @@ async function testManifestClaimIsTheRouting() {
     await shell.install(blob(author, "quiet", 1, undefined));
     assertEqual(shell.routes().length, 1, "a bundle claiming nothing adds no route");
 
-    // An install without `replaces` needs a free label: this one is taken, and taking it
-    // over has to be explicit.
-    let taken = "";
-    try { await shell.install(blob(author, "store", 2, ["seedstore/v2"])); }
-    catch (e) { taken = String(e); }
-    assert(taken.includes("is already installed") && taken.includes("replaces"),
-      `an install onto a running label is refused by name, got: ${taken || "no error"}`);
-    assertEqual(shell.resolve("seedstore/v1"), key, "…leaving the running version's claim untouched");
-
-    // An update takes its claims from the new manifest, so a dropped claim stops being
-    // served.
-    await shell.install(blob(author, "store", 2, ["seedstore/v2"]), { replaces: key });
+    // The owner's update replaces its running slot and takes its claims from the new
+    // manifest, so a dropped claim stops being served.
+    await shell.install(blob(author, "store", 2, ["seedstore/v2"]));
     assertEqual(shell.resolve("seedstore/v2"), key, "an update claims what the new manifest declares");
     assert(shell.resolve("seedstore/v1") === null, "…and drops the claim it no longer makes");
 
@@ -825,10 +816,9 @@ async function testBundle() {
     assert(loaded.guestSource.includes("function onHost"), "guest source loaded + integrity-checked");
 
     // Freshness (§12.4): the version is a monotonic high-water mark per (author, app), set
-    // to 1 by the install above. Installing this label again needs `replaces`, since an
-    // install without it only takes a free label.
+    // to 1 by the install above. Each reload is the owner's update of its running slot.
     const remanifest = (version) => writeBundle({ ...manifest, version });
-    const reload = () => shell.install(new Uint8Array(rf(bundlePath)), { replaces: loaded.manifest.app });
+    const reload = () => shell.install(new Uint8Array(rf(bundlePath)));
     remanifest(1); await reload();                // equal version reinstalls (an ordinary reboot)
     remanifest(2); await reload();                // newer version advances the mark to 2
     remanifest(1);                                // now a downgrade
@@ -1568,8 +1558,8 @@ async function testCommitRevalidatesHostGates() {
     dispose() { },
   });
 
-  // Two overlapping installs of the same label. Installing is not replacing, so the second
-  // is refused instead of quietly taking the slot the first is already running in.
+  // Two overlapping installs of the same label. Each fixes its target when it starts, so
+  // the second is refused instead of quietly taking the slot the first is already running in.
   // Freshness cannot catch this, since it only refuses a lower version and these are equal.
   {
     let release, held = null;

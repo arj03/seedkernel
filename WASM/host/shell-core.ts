@@ -59,11 +59,11 @@ export type ShellSodium = ManifestVerifier & SeamCrypto & MlDsa65Signer;
 /** This installation's settings for one install: the operator's, never the author's.
  *  The guest reads `localConfig` as `LOCAL`. */
 export interface InstallOptions {
-  /** The slot this install replaces, by its `app` label. If absent, the candidate needs a
-   *  free label that no other author owns. If present, it names an installed slot, which
-   *  the candidate takes over atomically, across authors and labels, or the candidate's
-   *  own label when nothing runs under it, which it takes from whoever owns it. After
-   *  boot, this is the only way to take `link`. */
+  /** The slot this install hands over, by its `app` label. If absent, the candidate takes
+   *  its own label, running or not, only if no other author owns it: a first install or
+   *  the owner's update. If present, it names an installed slot, which the candidate takes
+   *  over atomically, across authors and labels, or the candidate's own label when nothing
+   *  runs under it, which it takes from whoever owns it. */
   replaces?: string;
   localConfig?: JsonObject;
   /** QuickJS heap limit for this install's realm. Falls back to the shell's
@@ -83,6 +83,9 @@ export interface InstallOptions {
 export interface Shell {
   /** Which app serves this claim, or null (§12.10): `protocols` first, then `services`. */
   resolve(claim: string): string | null;
+  /** The author that owns this label on this node, running or not, or null (§12.5).
+   *  Another author installs under it only by naming it in `replaces`. */
+  owner(app: string): Uint8Array | null;
   /** Every claim this node serves, as `[claim, owner]`, peer-reachable first. A snapshot. */
   routes(): [string, string][];
   /** Call the realm claiming this local service id with the host's caller id; `null` when
@@ -406,7 +409,7 @@ export async function bootShell(opts: BootShellOptions): Promise<BootResult> {
     return true;
   };
 
-  // One code path for every install: a free label, a named replacement and the boot
+  // One code path for every install: a free label, an update, a handover and the boot
   // transport differ only in their target.
   const installBundle = async (blob: Uint8Array, load: InstallOptions = {},
     bootTransport = false): Promise<AppHandle> => {
@@ -416,12 +419,13 @@ export async function bootShell(opts: BootShellOptions): Promise<BootResult> {
     try { localConfig = JSON.parse(JSON.stringify(load.localConfig ?? {})); } catch { localConfig = undefined; }
     if (!isRecord(localConfig)) throw new Error("shell: localConfig must be a JSON object");
     const bounds = boundsFor(load);
-    // Resolved to the exact slot now; commit refuses if a different slot holds the label
-    // by then.
-    const replacement = load.replaces === undefined ? undefined : table.get(load.replaces);
     const v = verifyBundle(sodium, blob);
+    // Without `replaces`, the candidate's own label: a first install, or an update the
+    // owner check below leaves to the owner. Resolved to the exact slot now; commit
+    // refuses if a different slot holds the label by then.
+    const replacement = table.get(load.replaces ?? v.manifest.app);
     // Nothing running under the label: only the candidate's own label can be taken over.
-    if (load.replaces !== undefined && replacement === undefined && load.replaces !== v.manifest.app) {
+    if (!replacement && load.replaces !== undefined && load.replaces !== v.manifest.app) {
       throw new Error(`shell: '${load.replaces}' is not installed, so there is nothing for this bundle to replace`);
     }
     // A label another author owns changes hands only by the operator's word: an install
@@ -495,6 +499,7 @@ export async function bootShell(opts: BootShellOptions): Promise<BootResult> {
       const slot = table.owner(name);
       return slot ? table.labelOf(slot) : null;
     },
+    owner: (app) => freshnessStore.owner(app),
     routes: table.routes,
     call: callLocal(HOST_CALLER),
     fs,
