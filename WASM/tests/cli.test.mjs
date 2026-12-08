@@ -250,7 +250,7 @@ for (const argv of [["--app", "probe"], ["--app", "probe", "--op", "x", "--bundl
   let loadOpts = null;
   const author = new Uint8Array(32).fill(0x44);
   const host = fakeHost([
-    "--key", join(work, "app.key"), "--bundle", bundlePath, "--local-config", configPath,
+    "--key", join(work, "app.key"), "--bundle", bundlePath, "--local-config", configPath, "--replaces", "configured",
   ], {
     shell: {
       install: async (_blob, opts) => {
@@ -263,15 +263,18 @@ for (const argv of [["--app", "probe"], ["--app", "probe", "--op", "x", "--bundl
   ok(host.stood.config === undefined, "--local-config is not shell-wide node setup");
   ok(loadOpts?.localConfig.mode === "local" && loadOpts.localConfig.nested[1].enabled === true,
     "--local-config is attached to the explicit bundle load as general JSON");
+  ok(loadOpts?.replaces === "configured", "--replaces is attached to the explicit bundle load");
 }
 {
   const configPath = join(work, "orphan.json");
   writeFileSync(configPath, "{}");
-  const host = fakeHost(["--key", join(work, "orphan.key"), "--local-config", configPath]);
-  let msg = "";
-  try { await runCli(host); } catch (e) { msg = String(e.message); }
-  ok(msg.includes("requires --bundle") && host.stood === null,
-    "--local-config without an app target is refused before a shell is stood up");
+  for (const flags of [["--local-config", configPath], ["--replaces", "chat"]]) {
+    const host = fakeHost(["--key", join(work, "orphan.key"), ...flags]);
+    let msg = "";
+    try { await runCli(host); } catch (e) { msg = String(e.message); }
+    ok(msg.includes("requires --bundle") && host.stood === null,
+      `${flags[0]} without an app target is refused before a shell is stood up`);
+  }
 }
 // Transport-only flags without a network flag would be silently ignored, so they are refused.
 for (const flag of ["--transport", "--transport-config", "--contact-secret"]) {
@@ -336,22 +339,21 @@ for (const flag of ["--transport", "--transport-config", "--contact-secret"]) {
   ok(msg.includes("--contact-secret"), "an unreadable file names the flag, not the errno");
 }
 
-// Remedies run before the bundle (§12.5): a node told to revoke a key must never briefly
+// The remedy runs before the bundle (§12.5): a node told to revoke a key must never briefly
 // install what it was told to refuse.
 {
   const order = [];
   const host = fakeHost(["--key", join(work, "r.key"), "--bundle", join(work, "absent.skb"),
-    "--revoke", "aa,bb", "--uninstall", "chat"], {
+    "--revoke", "aa,bb"], {
     shell: {
       revoke: (hex) => { order.push("revoke:" + hex); return []; },
-      uninstall: (k) => { order.push("uninstall:" + k); return false; },
       install: async () => { order.push("load"); throw new Error("stop here"); },
     },
   });
   let msg = "";
   try { await runCli(host); } catch (e) { msg = String(e.message); }
-  ok(order.join(" ") === "revoke:aa revoke:bb uninstall:chat",
-    "revoke and uninstall run, in flag order, before the bundle is even read");
+  ok(order.join(" ") === "revoke:aa revoke:bb",
+    "revoke runs, in flag order, before the bundle is even read");
   ok(msg.startsWith("bundle:"), "an unreadable --bundle is fatal and labelled");
   ok(host.lines.some((l) => l.includes("no apps of its were loaded")),
     "a revoke that tore nothing down says so");

@@ -159,7 +159,7 @@ A transport requires `link` and bypasses the predicate (§12.5), so pinning `_ne
 
 `shell.install(blob, options)` returns an **`AppHandle`**: the verified manifest and author, the app's fs view, and an `invoke` bound to that slot. Keep the handle; an upgrade stands a new slot and returns a new handle, and the old one rejects once its slot is gone. The options are:
 
-- `replaces`: the app label of the slot this install retires (§12.5). Without it, the label must be free.
+- `replaces`: the app label of the slot this install retires, or of a label nothing runs under that this install takes from its owner (§12.5). Without it, the label must be free and not owned by another author: the author that last installed a label owns it across uninstall, revocation and restart.
 - `localConfig`: the guest's `LOCAL`, unsigned and passed unchanged.
 - `realmMemoryBytes`, `guestDeadlineMs`: this install's heap and deadline, overriding the node's.
 - `onInbound(claim, sender, answer, oneWay)`: called once a peer request to this slot is answered, for observation only. `oneWay` says the sender wanted no reply, so the answer reaches nobody else. It exists because the transport consumes the answer, so an embedder that must paint what its app just answered (seedshell relaying render bytes to an app's view, for one-way frames) has no other path to it.
@@ -216,7 +216,7 @@ seedkernel --policy ./allowed-keys.json --dir ./data --key ./node.key \
      [--transport ./transport.skb] [--transport-config ./transport.json] \
      [--peers <pk>.<secret>@host:port,…] [--contact-secret ./contact.hex] \
      [--relay ws://<key>.<secret>@host:port [--relay-secret ./relay.secret]] \
-     [--revoke <author hex,…>] [--uninstall <app,…>] \
+     [--revoke <author hex,…>] [--replaces <app>] \
      [--op name [--app name] < argument > response] \
      [--guest-timeout <ms>] [--guest-memory <MiB>] \
      [--host ./host.skb] [--host-updates off|next|now]
@@ -227,7 +227,7 @@ seedkernel --policy ./allowed-keys.json --dir ./data --key ./node.key \
 - **`--listen [label=][tcp://|udp://]host:port,…`** binds one listener per entry, labelled with its kind when unnamed; IPv6 goes in brackets. The label reaches the transport unread, which reads `ws` as WebSocket and a `udp` listener labelled `quic` as a QUIC listener (`--listen quic=udp://:7000`).
 - **`--transport`** boots a transport bundle from disk instead of the built-in one; a relay node runs seedrelay's this way. **`--transport-config`** is a JSON object that becomes the transport's `LOCAL`.
 - **`--peers`**, **`--contact-secret`**, **`--relay`**, **`--relay-secret`** go to the transport unread, so a replacement transport can spell addresses and secrets its own way; the shell refuses only a `wss://` destination, which no console socket reaches. Secrets are given as file names, never on the command line, because an argument is visible in `ps` and shell history. With `--peers`, the CLI waits for the cohort; with `--relay`, it registers there and reports whether that took.
-- **`--revoke`** writes off authors and uninstalls what they installed; **`--uninstall`** removes apps alone (§12.5).
+- **`--revoke`** writes off authors and uninstalls what they installed. **`--replaces`** hands the label it names to the `--bundle` installed now, when another author owns it: a new author for an app, or a revoked author's successor key (§12.5).
 - **`--op name`** invokes the `--bundle` just loaded: stdin is the argument, stdout the response, logs go to stderr. One flag with stdin and stdout, because an op travels inside the bytes `onHost` receives and a flag per operation would have to know each app's argument shape.
 - **`--guest-timeout`** (`0` means no deadline) and **`--guest-memory`** set the node's guest limits.
 - **`--host`** boots a specific host blob, unchecked, by the operator's explicit choice; **`--host-updates`** (`off` by default, `next`, `now`) allows the running host to stage its successor (§12.9). Both are the loader's; the host never sees them.

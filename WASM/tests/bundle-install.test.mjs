@@ -1055,7 +1055,8 @@ async function testAuthorRevocation() {
     assert(refusedAfterReboot, "the revocation survives a reboot with the policy untouched");
 
     // 6. Recovery is a new key, not an un-revoke: it has its own id (§5) and its own
-    //    marks, so it is unaffected by the revoked key's state.
+    //    marks, so it is unaffected by the revoked key's state. The label stays the
+    //    revoked key's across the reboot, so the operator hands it over by name (§12.5).
     const heir = testAuthor();
     writeBundle(1, heir);
     shell.close();
@@ -1063,7 +1064,10 @@ async function testAuthorRevocation() {
       policyJson: JSON.stringify({ authors: [authorHex, toHex(heir.id)] }),
       dir: dataDir, identity,
     });
-    await shell.installFile(bundlePath);
+    let unnamed = "";
+    try { await shell.installFile(bundlePath); } catch (e) { unnamed = String(e.message); }
+    assert(unnamed.includes("belongs to author " + authorHex), "a new key does not take the label unnamed");
+    await shell.install(new Uint8Array(rf(bundlePath)), { replaces: victimKey });
   } finally {
     if (shell) shell.close();
     rmSync(dir, { recursive: true, force: true });
@@ -1131,6 +1135,8 @@ async function testWrongTypedStoreIsRefused() {
     ['a non-string revoked entry', JSON.stringify({ marks: {}, revoked: [1] })],
     ['a malformed mark key', JSON.stringify({ marks: { "aa:app": 2 }, revoked: [] })],
     ['a malformed revoked author', JSON.stringify({ marks: {}, revoked: ["aa"] })],
+    ['an "owners" array', JSON.stringify({ marks: {}, owners: [], revoked: [] })],
+    ['a malformed owner', JSON.stringify({ marks: {}, owners: { chat: "aa" }, revoked: [] })],
   ]) {
     let threw = false;
     try { new FreshnessMarks(json); } catch { threw = true; }
@@ -1144,6 +1150,11 @@ async function testWrongTypedStoreIsRefused() {
   }));
   assert(good.get(new Uint8Array(32).fill(0xaa), "app") === 2, "a well-formed store still loads its marks");
   assert(good.isRevoked(new Uint8Array(32).fill(0xbb)), "…and its revocations");
+  assert(good.owner("app") === null, "a store from before owners were kept loads with none");
+  // Owners round-trip, under any label the manifest accepts, `__proto__` included.
+  good.set(new Uint8Array(32).fill(0xaa), "__proto__", 2);
+  const owned = new FreshnessMarks(good.serialize());
+  assert(toHex(owned.owner("__proto__")) === "aa".repeat(32), "a label's owner survives a rewrite and a reload, as data");
   const oddApp = "line\nbreak:still-app";
   const odd = new FreshnessMarks(JSON.stringify({
     marks: { ["cc".repeat(32) + ":" + oddApp]: 3 }, revoked: [],

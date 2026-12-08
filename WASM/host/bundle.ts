@@ -1,5 +1,5 @@
 // App bundle format (§12.4): one signed body, manifest + guest + modules in manifest order.
-import { concatBytes, toHex, isHex64, isRecord, enc, dec, errMessage, readU32BE, u8, type Bytes, type JsonValue, type JsonObject } from "./util.js";
+import { concatBytes, toHex, fromHex, isHex64, isRecord, enc, dec, errMessage, readU32BE, u8, type Bytes, type JsonValue, type JsonObject } from "./util.js";
 import { DOMAIN_MANIFEST, DOMAIN_MANIFEST_AUTHOR, SUITE_MANIFEST_HYBRID_PQ, HOST_SERVICES, isService, isHostNamespace } from "./domains.js";
 import { checkModuleLimits, moduleFootprintBytes, DEFAULT_MAX_BUNDLE_MODULES, DEFAULT_MAX_MODULE_MEMORY_BYTES } from "./wasm-limits.js";
 export type { JsonValue, JsonObject };
@@ -53,14 +53,16 @@ export interface ManifestAuthorKeys {
   mlDsa: Uint8Array;
 }
 
-/** Per-`(author, app)` freshness marks (§12.4) and revoked author keys (§12.5), in one
- *  store so a truncated write cannot drop the revocations. */
+/** Per-`(author, app)` freshness marks (§12.4), each label's owner (§12.5) and revoked
+ *  author keys, in one store so a truncated write cannot drop the revocations. */
 export interface FreshnessStore {
   /** The highest `version` ever loaded for this `(author, app)`, or −Infinity if none. */
   get(author: Uint8Array, app: string): number;
-  /** Advance the mark (never rewinds). Throws, leaving the mark unchanged, if the write
-   *  does not land. */
+  /** Advance the mark (never rewinds) and make `author` the label's owner, in one write.
+   *  Throws, leaving both unchanged, if the write does not land. */
   set(author: Uint8Array, app: string, version: number): void;
+  /** The author that last installed this label, or null if none has. */
+  owner(app: string): Uint8Array | null;
   /** Has this author key been revoked (§12.5)? Checked on every load. */
   isRevoked(author: Uint8Array): boolean;
   /** Revoke an author key permanently, even if it is still in the allowlist. */
@@ -319,14 +321,16 @@ export function freshnessPathFor(dir: string): string {
   return dir.replace(/[/\\]+$/, "") + ".freshness.json";
 }
 
-/** The freshness store's logic and `{ marks, revoked }` serialization (§12.4). A target
- *  supplies `persist`; without one it is in-memory. */
+/** The freshness store's logic and `{ marks, owners, revoked }` serialization (§12.4). A
+ *  target supplies `persist`; without one it is in-memory. */
 export class FreshnessMarks {
   private readonly marks = new Map<string, number>();
+  /** Each label's owner (§12.5), as lowercase hex, by label. */
+  private readonly owners = new Map<string, string>();
   /** Revoked author keys (§12.5), as lowercase hex. */
   private readonly revoked = new Set<string>();
-  /** Seed from `{ marks, revoked }`; absent input means first boot. `persist` must be
-   *  atomic and throw if the write failed, since a lost store silently un-revokes. */
+  /** Seed from `{ marks, owners, revoked }`; absent input means first boot. `persist` must
+   *  be atomic and throw if the write failed, since a lost store silently un-revokes. */
   constructor(json?: string | null, private readonly persist: (json: string) => void = () => {}) {
     if (json !== undefined && json !== null) {
       let parsed: unknown;
@@ -358,6 +362,18 @@ export class FreshnessMarks {
         // Lowercased, or a hand-edited uppercase mark would guard nothing.
         this.marks.set(k.slice(0, 64).toLowerCase() + k.slice(64), v);
       }
+      // A store written before owners were kept has none: each label is owned from the
+      // next install under it.
+      const owners = parsed.owners ?? {};
+      if (!isRecord(owners)) {
+        throw new Error('freshness store: corrupt file — "owners" must be an object of {"<app>": "<author hex>"} pairs');
+      }
+      for (const [app, a] of Object.entries(owners)) {
+        if (typeof a !== "string" || !isHex64(a)) {
+          throw new Error(`freshness store: corrupt file — the owner of ${JSON.stringify(app)} is not a 32-byte author id in hex (got ${JSON.stringify(a)})`);
+        }
+        this.owners.set(app, a.toLowerCase());
+      }
       const revoked = parsed.revoked;
       if (!Array.isArray(revoked)) {
         throw new Error('freshness store: corrupt file — "revoked" must be an array of hex author ids');
@@ -374,7 +390,8 @@ export class FreshnessMarks {
   serialize(): string {
     const marks: Record<string, number> = {};
     for (const [k, v] of this.marks) marks[k] = v;
-    return JSON.stringify({ marks, revoked: [...this.revoked] });
+    // fromEntries defines each label as an own property, so `__proto__` stays data.
+    return JSON.stringify({ marks, owners: Object.fromEntries(this.owners), revoked: [...this.revoked] });
   }
   /** `"<author hex>:<app>"`: each author has its own mark per label. */
   private key(author: Uint8Array, app: string): string { return toHex(author) + ":" + app; }
@@ -388,17 +405,27 @@ export class FreshnessMarks {
     }
     const k = this.key(author, app);
     const cur = this.marks.get(k);
-    if (cur !== undefined && cur >= version) return; // monotonic: never rewound
-    this.marks.set(k, version);
+    const held = this.owners.get(app);
+    const hex = toHex(author);
+    const advances = cur === undefined || cur < version; // monotonic: never rewound
+    if (!advances && held === hex) return;
+    if (advances) this.marks.set(k, version);
+    this.owners.set(app, hex);
     // Roll back, or a retry would hit the early return and never persist.
     try {
       this.persist(this.serialize());
     } catch (e) {
       if (cur === undefined) this.marks.delete(k);
       else this.marks.set(k, cur);
+      if (held === undefined) this.owners.delete(app);
+      else this.owners.set(app, held);
       throw new Error(`freshness store: the mark for '${app}' could not be persisted — it stays at ` +
         `${cur === undefined ? "unset" : cur}: ${errMessage(e)}. Fix the store and load again.`, { cause: e });
     }
+  }
+  owner(app: string): Uint8Array | null {
+    const hex = this.owners.get(app);
+    return hex === undefined ? null : fromHex(hex);
   }
   isRevoked(author: Uint8Array): boolean {
     return this.revoked.has(toHex(author));

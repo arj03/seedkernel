@@ -20,7 +20,7 @@ export const DEFAULT_KEY = "./seedkernel.key";
  *  silently booting a deny-all node. */
 const FLAGS = new Set([
   "policy", "dir", "key", "listen", "peers", "relay", "relay-secret", "contact-secret",
-  "bundle", "op", "app", "local-config", "revoke", "uninstall",
+  "bundle", "op", "app", "local-config", "revoke", "replaces",
   "guest-timeout", "guest-memory", "transport", "transport-config",
 ]);
 /** The flags an `--op` to the node already serving `--dir` takes. */
@@ -206,6 +206,11 @@ export async function runCli(host: CliHost): Promise<CliResult> {
   if (args.has("local-config") && bundlePath === undefined) {
     throw new Error("--local-config requires --bundle so the configuration has one app scope");
   }
+  // The label --bundle takes over from another author (§12.5).
+  const replaces = args.get("replaces");
+  if (replaces !== undefined && bundlePath === undefined) {
+    throw new Error("--replaces requires --bundle, the bundle that takes the label over");
+  }
   // Transport-only flags on a node with no network would otherwise be silently ignored.
   const relay = args.get("relay");
   // Neither console target's sockets speak TLS, so a wss:// destination, the relay's or a
@@ -310,26 +315,20 @@ export async function runCli(host: CliHost): Promise<CliResult> {
     if (secret) host.log(`  contact ${secret.length > 0 ? toHex(secret) : "open: anyone who reaches this node is answered"}`);
   }
 
-  // Operator remedies (§12.5) before the bundle, so a node never briefly installs what it
-  // was told to remove.
+  // The operator's remedy (§12.5) before the bundle, so a node never briefly installs what
+  // it was told to refuse.
   for (const authorHex of list(args.get("revoke"))) {
     const gone = shell.revoke(authorHex);
     host.log(`  revoke ${authorHex}` +
       (gone.length ? ` (uninstalled ${gone.length} app(s): ${gone.join(", ")})` : " (no apps of its were loaded)"));
-  }
-  for (const app of list(args.get("uninstall"))) {
-    host.log(`  uninstall ${app}${shell.uninstall(app) ? "" : " (nothing bound)"}`);
   }
 
   // A signed bundle from disk, installed by the shell (§12.4, §12.10).
   let loaded: AppHandle | undefined;
   if (bundlePath !== undefined) {
     try {
-      // --local-config belongs to this load only.
-      loaded = await shell.install(
-        mustRead(host, bundlePath, "--bundle"),
-        localConfig === undefined ? undefined : { localConfig },
-      );
+      // --local-config and --replaces belong to this load only.
+      loaded = await shell.install(mustRead(host, bundlePath, "--bundle"), { localConfig, replaces });
     } catch (err) {
       // Fatal, so a driving script does not end up with a node silently missing its app.
       throw new Error("bundle: " + errMessage(err));

@@ -60,9 +60,10 @@ export type ShellSodium = ManifestVerifier & SeamCrypto & MlDsa65Signer;
  *  The guest reads `localConfig` as `LOCAL`. */
 export interface InstallOptions {
   /** The slot this install replaces, by its `app` label. If absent, the candidate needs a
-   *  free label. If present, it must name an installed slot, which the candidate takes
-   *  over atomically, across authors and labels. After boot, this is the only way to take
-   *  `link`. */
+   *  free label that no other author owns. If present, it names an installed slot, which
+   *  the candidate takes over atomically, across authors and labels, or the candidate's
+   *  own label when nothing runs under it, which it takes from whoever owns it. After
+   *  boot, this is the only way to take `link`. */
   replaces?: string;
   localConfig?: JsonObject;
   /** QuickJS heap limit for this install's realm. Falls back to the shell's
@@ -97,10 +98,12 @@ export interface Shell {
    *  candidate leaves the slot it named exactly as it was. fs and signing namespaces follow
    *  the label, not the author. */
   install(blob: Uint8Array, opts?: InstallOptions): Promise<AppHandle>;
-  /** Drop the slot's claims and dispose its realm, modules and timers. Its fs keys stay. */
+  /** Drop the slot's claims and dispose its realm, modules and timers. Its fs keys stay,
+   *  and so does its owner: another author takes the label only through `replaces`. */
   uninstall(app: string): boolean;
   /** Refuse everything this author key signs from now on, and uninstall its running apps.
-   *  Returns the labels torn down. Permanent and host-local. */
+   *  Returns the labels torn down, which a new key takes over through `replaces`.
+   *  Permanent and host-local. */
   revoke(authorHex: string): string[];
   close(): void;
 }
@@ -416,10 +419,14 @@ export async function bootShell(opts: BootShellOptions): Promise<BootResult> {
     // Resolved to the exact slot now; commit refuses if a different slot holds the label
     // by then.
     const replacement = load.replaces === undefined ? undefined : table.get(load.replaces);
-    if (load.replaces !== undefined && replacement === undefined) {
+    const v = verifyBundle(sodium, blob);
+    // Nothing running under the label: only the candidate's own label can be taken over.
+    if (load.replaces !== undefined && replacement === undefined && load.replaces !== v.manifest.app) {
       throw new Error(`shell: '${load.replaces}' is not installed, so there is nothing for this bundle to replace`);
     }
-    const v = verifyBundle(sodium, blob);
+    // A label another author owns changes hands only by the operator's word: an install
+    // naming it, or the boot's transport selection (§12.5).
+    const takesLabel = bootTransport || load.replaces === v.manifest.app;
     checkHostGates(v, freshnessStore);
     // Who may take `link` is decided by the slot table (boot selection or holder
     // replacement), never by the admission predicate.
@@ -433,6 +440,10 @@ export async function bootShell(opts: BootShellOptions): Promise<BootResult> {
     const checkInstallation = () => {
       if (closed) throw new Error("shell: node is closed");
       table.refuseConflicts(loaded, replacement, bootTransport);
+      const owner = freshnessStore.owner(v.manifest.app);
+      if (owner !== null && !takesLabel && toHex(owner) !== toHex(v.author)) {
+        throw new Error(`shell: '${v.manifest.app}' belongs to author ${toHex(owner)} on this node; install with { replaces: '${v.manifest.app}' } to hand it over`);
+      }
     };
     // Refuse a conflict before the candidate's code runs; checked again at commit, since
     // another install may take a free claim in the meantime.

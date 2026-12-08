@@ -83,6 +83,45 @@ await test("another author keeping the label takes its data and signing scope, b
   } finally { n.shell.close(); }
 });
 
+await test("a label stays its author's after uninstall and restart, and changes hands only through replaces", async () => {
+  const reach = { guestRequires: ["fs"] };
+  const n = await node();
+  let saved;
+  try {
+    const old = await n.shell.install(bundle(alice, "chat", 1, reach));
+    old.fs.put("history", Uint8Array.of(42));
+    assert.equal(n.shell.uninstall("chat"), true);
+    await assert.rejects(n.shell.install(bundle(bob, "chat", 1, reach)), /'chat' belongs to author [0-9a-f]{64}.*replaces: 'chat'/);
+    assert.equal(n.records.length, 1, "an owned label is refused before realm construction");
+    await n.shell.install(bundle(alice, "chat", 1, reach));
+    assert.equal(n.shell.uninstall("chat"), true, "its owner installs it again freely");
+    // Naming the label hands it over, data included, with nothing running under it.
+    await assert.rejects(n.shell.install(bundle(bob, "chat", 1, reach), { replaces: "other" }), /not installed/);
+    const next = await n.shell.install(bundle(bob, "chat", 1, reach), { replaces: "chat" });
+    assert.deepEqual(next.fs.get("history"), Uint8Array.of(42));
+    assert.equal(toHex(n.store.owner("chat")), toHex(bob.id));
+    saved = n.store.serialize();
+  } finally { n.shell.close(); }
+  // A restart reads the owner back: the next process is no free-for-all.
+  const again = await node({ store: new FreshnessMarks(saved) });
+  try {
+    await assert.rejects(again.shell.install(bundle(alice, "chat", 1, reach)), /belongs to author/);
+    await again.shell.install(bundle(bob, "chat", 1, reach));
+  } finally { again.shell.close(); }
+});
+
+await test("revocation leaves its labels owned, so a new key takes one through replaces", async () => {
+  const n = await node();
+  try {
+    await n.shell.install(bundle(alice, "chat", 3));
+    assert.deepEqual(n.shell.revoke(toHex(alice.id)), ["chat"]);
+    await assert.rejects(n.shell.install(bundle(bob, "chat")), /belongs to author/);
+    await n.shell.install(bundle(bob, "chat"), { replaces: "chat" });
+    assert.equal(n.shell.resolve("chat"), null);
+    assert.equal(toHex(n.store.owner("chat")), toHex(bob.id));
+  } finally { n.shell.close(); }
+});
+
 await test("explicit replacement still asks app admission and enforces revocation and freshness", async () => {
   let allowed = true;
   const n = await node({ admit: () => allowed });
@@ -125,6 +164,7 @@ await test("construction and persist failures retain the previous owner and cand
     flaky.fail = true;
     await assert.rejects(n.shell.install(bundle(bob, "chat", 1, { services: ["chat"] }), { replaces: "chat" }), /disk full/);
     assert.equal(store.get(bob.id, "chat"), -Infinity);
+    assert.equal(toHex(store.owner("chat")), toHex(alice.id), "a failed write leaves the label its owner's");
     assert.equal(n.shell.resolve("chat"), "chat");
     assert.equal(n.records[0].disposed, false);
     assert.equal(n.records[1].disposed, true);
@@ -215,6 +255,16 @@ await test("boot selection still rejects revoked, stale, and non-link transport 
   store.revoke(alice.id);
   await assert.rejects(node({ store, transport: { bundle: linkBundle(alice, 11) } }), /revoked/);
   await assert.rejects(node({ transport: { bundle: bundle(bob, "ordinary") } }), /must require "link"/);
+});
+
+await test("boot selection takes the transport's label from its last author", async () => {
+  const store = new FreshnessMarks();
+  store.set(alice.id, "transport", 1);
+  const n = await node({ store, transport: { bundle: linkBundle(bob) } });
+  try {
+    assert.equal(n.shell.resolve("_net"), "transport");
+    assert.equal(toHex(store.owner("transport")), toHex(bob.id));
+  } finally { n.shell.close(); }
 });
 
 console.log(`bundle replacement: ${passed} passed`);
