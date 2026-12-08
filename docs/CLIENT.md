@@ -230,7 +230,7 @@ seedkernel --policy ./allowed-keys.json --dir ./data --key ./node.key \
 - **`--revoke`** writes off authors and uninstalls what they installed. **`--replaces`** hands the label it names to the `--bundle` installed now, when another author owns it: a new author for an app, or a revoked author's successor key (§12.5).
 - **`--op name`** invokes the `--bundle` just loaded: stdin is the argument, stdout the response, logs go to stderr. One flag with stdin and stdout, because an op travels inside the bytes `onHost` receives and a flag per operation would have to know each app's argument shape.
 - **`--guest-timeout`** (`0` means no deadline) and **`--guest-memory`** set the node's guest limits.
-- **`--host`** boots a specific host blob, unchecked, by the operator's explicit choice; **`--host-updates`** (`off` by default, `next`, `now`) allows the running host to stage its successor (§12.9). Both are the loader's; the host never sees them.
+- **`--host`** boots a specific host blob, unchecked, by the operator's explicit choice; **`--host-updates`** (`off` by default, `next`, `now`) allows the running host to stage its successor (§12.9). A staged host is committed once it has served for 30 s; stopping the node before then drops it for the host it replaced. Both flags are the loader's; the host never sees them.
 
 Networking is enabled only by `--listen`, `--peers` or `--relay`; the transport flags are refused without one of them.
 

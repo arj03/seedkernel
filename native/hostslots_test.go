@@ -227,6 +227,46 @@ func TestHostUpdatesNative(t *testing.T) {
 	}
 }
 
+// A trial host whose loop stops turning is never committed, however many Ps the scheduler
+// has: its window ends on its own loop (§12.9), so the restart that ends the hang rolls it
+// back. The host spins in QuickJS, where Go cannot preempt it, so with one P nothing else
+// runs either; two let a timer goroutine run beside it.
+func TestHostTrialWedgedIsNotCommitted(t *testing.T) {
+	bootRealm(t)
+	hostKeys, script := hostAuthor(t), testScript(t)
+	work := t.TempDir()
+	slots := filepath.Join(work, "data.host")
+	if err := os.MkdirAll(slots, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Wedged once the operator flow has ended, after the loader armed the window.
+	wedged := script + `
+const servedBy = runMain;
+runMain = globalThis.runMain = async () => {
+  const serving = await servedBy();
+  setTimeout(() => { for (;;) {} }, 0);
+  return serving;
+};`
+	if err := os.WriteFile(filepath.Join(slots, "pending.skb"), hostEnvelope(t, hostKeys, 2, ldr.abi, wedged), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOMAXPROCS", "2")
+	serve := []string{"--dir", filepath.Join(work, "data"), "--key", filepath.Join(work, "node.key"), "--listen", "127.0.0.1:0"}
+	run := startLoader(t, work, nil, serve...)
+	run.wait(t, "trying v2")
+	run.wait(t, "serving")
+	time.Sleep(time.Second) // three windows
+	if log := run.stop(); strings.Contains(log, "committed after") {
+		t.Fatalf("a wedged host was committed:\n%s", log)
+	}
+	if _, err := os.Stat(filepath.Join(slots, "committed.skb")); err == nil {
+		t.Fatal("a wedged host was written as committed")
+	}
+	if log := startLoader(t, work, nil, serve...).until(t, "listening on"); !strings.Contains(log, "it was tried and never committed") {
+		t.Fatalf("the wedged host was not dropped at the next start:\n%s", log)
+	}
+}
+
 // syncBuffer collects a child's stderr while the test reads it.
 type syncBuffer struct {
 	mu  sync.Mutex

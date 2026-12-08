@@ -47,14 +47,18 @@ func newLoader(engine []byte, argv []string, genesis []byte) (*loader, error) {
 		fmt.Fprintln(os.Stderr, "  host   "+args[0].String())
 		return qjs.Value{}, nil
 	}))
-	// The clock: fn runs after ms, in turn with the other callers.
+	// The clock: fn runs after ms, in turn with the other callers. It runs as a task on the
+	// running host's loop, as Node's timer runs on the host's thread, so a host wedged in a
+	// turn never reaches the end of its window (§12.9).
 	b.SetPropertyStr("after", l.qc.Function(func(qc *qjs.Context, args []qjs.Value) (qjs.Value, error) {
-		fn := args[1].Dup()
+		fn, loop := args[1].Dup(), el
 		time.AfterFunc(time.Duration(args[0].Int64())*time.Millisecond, func() {
-			l.mu.Lock()
-			defer l.mu.Unlock()
-			dispatch(l.qc, "loader", fn)
-			fn.Free()
+			loop.post(func() {
+				l.mu.Lock()
+				defer l.mu.Unlock()
+				dispatch(l.qc, "loader", fn)
+				fn.Free()
+			})
 		})
 		return qjs.Value{}, nil
 	}))
