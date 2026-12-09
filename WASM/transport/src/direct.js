@@ -169,7 +169,7 @@ class Direct {
     if (this.pending() >= this.maxNegotiating) return null;
     const e = { peer, offer, sid, scheme, ctl: 0, neg: null, data: null, gone: false, due: Infinity };
     this.byPeer.set(peer, e);
-    const neg = await (scheme === "udp" ? udp : HostNegotiation).open(offer, this.iceServersFor(peer));
+    const neg = await (scheme === "udp" ? udp : HostNegotiation).open(offer, this.iceServersFor(peer), fromHex(sid));
     const early = neg ? this.early.get(neg.linkId) : undefined;
     if (neg) this.early.delete(neg.linkId);
     if (e.gone || this.byPeer.get(peer) !== e || !neg) {
@@ -203,7 +203,7 @@ class Direct {
   /** The data channel of negotiation `via` arrived as `linkId`: the offering side dials
    *  the peer it signaled, and the answering side accepts that peer and no other. Both run
    *  under the negotiation's id as the contact secret, which only the two ends hold: a UDP
-   *  path is taken on tokens that cross in the clear (udp.js), so an open accept would sign a
+   *  path is taken on values that cross in the clear (udp.js), so an open accept would sign a
    *  msg2 for whoever saw the punch. Neither end's own secret is asked for, and a key the
    *  peer brought along would otherwise pass a gate it never opened. A UDP negotiation's
    *  data link is its connection (`channel`), which carries the link's handshake as well as

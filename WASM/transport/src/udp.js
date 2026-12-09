@@ -3,17 +3,17 @@
 // messages as the host's `rtc:` negotiation links (direct.js), so signaling is the same for
 // both kinds. What differs is what the messages hold:
 //
-//   description  this end's token, 8 random bytes in hex, which every probe to it carries
+//   description  empty: the probes take what they carry from the negotiation's id (below)
 //   candidate    an IPv4 `host:port` or IPv6 `[host]:port` this end's socket may be
 //                reached at: its own addresses, then what each STUN server sees; or
 //                `host:*`, this end's NAT gives each destination its own port (below)
 //
-// Punching is ICE's idea without its machinery. Once an end has the peer's token and a
-// candidate it probes every candidate until one answers, and the first answer is its path.
-// A probe leaving through a NAT opens it for the peer's probes back, so two ends whose
-// NATs keep one public port per socket meet. Nothing here is trusted beyond the token:
-// the path is a QUIC connection (quic.js) whose handshake is the link's own, so only the
-// peer the negotiation names can complete it.
+// Punching is ICE's idea without its machinery. Once an end has a candidate of the peer's it
+// probes every candidate until one answers, and the first answer is its path. A probe
+// leaving through a NAT opens it for the peer's probes back, so two ends whose NATs keep one
+// public port per socket meet. Nothing here is trusted beyond the probes' values: the path
+// is a QUIC connection (quic.js) whose handshake is the link's own, run under the
+// negotiation's id, so only the peer the negotiation names can complete it.
 //
 // A socket is dual-stack where the machine has IPv6. An IPv6 address is mostly routed end
 // to end, behind a firewall that lets replies in, which the same probes open as they open
@@ -30,21 +30,25 @@
 // random ports at the hard end's address until one of its probes lands on one of them.
 // Two hard ends cannot meet this way, and stay on the relay.
 //
-//   PROBE      [type][receiver's token 8][sender's token 8][challenge 8]
-//   PROBE_ACK  [type][receiver's token 8][the probe's challenge 8]
+//   PROBE      [type][sender's value 8][challenge 8]
+//   PROBE_ACK  [type][sender's value 8][the probe's challenge 8]
 //
-// A probe carries its sender's token, so it can be answered, and a random challenge. The
-// token is in every probe in the clear and so proves nothing; the offering end takes the path
-// only on an ack that echoes the challenge from the address it was sent to, which only
-// something that received the probe can send. A probe can be answered before the peer's
-// description has come the long way round, and its source is a candidate too.
+// Each end's value is 8 bytes of H(sid ‖ LABEL_punch), the offering end's first, and sid
+// crossed only in records, so a stranger cannot forge either, and a datagram carrying
+// anything but the peer's value is dropped. Each of the peer's candidates is probed under a
+// random challenge of its own, a `host:*` under one for all its ports, and an ack echoes
+// the probe it answers. An ack that echoes the challenge sent to its address says a probe
+// reached the peer there, and an ack replayed from another address echoes the wrong one,
+// as QUIC checks a path. A probe can be answered before the peer's candidates have come the
+// long way round, and its source is a candidate too.
 //
-// The offering end then dials the connection from the socket the ack came to, to the path's
-// address, and the answering end takes the socket the first QUIC packet reaches it on, from
-// an address whose probe it has seen, as its path. Every QUIC packet has the fixed bit
-// (0x40) set and the probes have it clear, so one byte tells them apart; a STUN answer is
-// told apart by its cookie. Past the punch, QUIC is the path: a peer whose NAT moves it is followed once the
-// new address answers a challenge only the peer can, since QUIC seals that too.
+// The offering end then dials the connection from the socket the first such ack came to, to
+// the ack's address, and the answering end takes the socket the first QUIC packet reaches it
+// on, from an address whose probe it has seen, as its path. Every QUIC packet has the fixed
+// bit (0x40) set and the probes have it clear, so one byte tells them apart; a STUN answer
+// is told apart by its cookie. Past the punch, QUIC is the path: a peer whose NAT moves it
+// is followed once the new address answers a challenge only the peer can, since QUIC seals
+// that too.
 //
 // The host reads none of it (§12.7): what its sockets read comes as one `datagrams` event
 // a turn, and what this end sends goes out as one `link/udpSend` a turn.
@@ -56,8 +60,9 @@ const N_UDP_CLOSE = "link/udpClose";
 /** The probes' types, with QUIC's fixed bit clear (the header). */
 const TYPE_PROBE = 0x30, TYPE_PROBE_ACK = 0x31;
 const QUIC_FIXED_BIT = 0x40;
-const TOKEN = 8, SEED = 32;
-const PROBE_BYTES = 1 + 2 * TOKEN + 8, PROBE_ACK_BYTES = 1 + TOKEN + 8;
+const SEED = 32;
+/** A probe or its ack: the type, its sender's value, then the challenge (the header). */
+const PROBE_BYTES = 1 + 8 + 8;
 /** How often every candidate is probed until one answers. */
 const PROBE_MS = 50;
 /** The most of a peer's candidates probed. The peer names them, so without a cap it could
@@ -84,7 +89,7 @@ const SPRAY_LOW = 1024, SPRAY_PORTS = 65536 - SPRAY_LOW;
 /** What one `link/udpSend` carries at most, so a burst does not take the host-call budget
  *  the record layer shares. */
 const SEND_BATCH = 256 * 1024;
-const DESCRIPTION = /^[0-9a-f]{16}$/;
+const LABEL_PUNCH = utf8Encode("seedkernel-udp-punch-v1\0");
 /** The addresses whose probes the answering end has seen, any of which its connection may
  *  come from: a peer's are a handful. */
 const MAX_PROBED = 64;
@@ -245,20 +250,22 @@ class Udp {
 
   freeSockets(n) { this.birthdayBudget += n; }
 
-  /** A negotiation for `offer`ing or answering, not yet started (`start`); null when the
-   *  host has no socket for it, which the transport takes as no route. */
-  async open(offer, iceServers) {
+  /** A negotiation for `offer`ing or answering under the negotiation id `sid` (direct.js),
+   *  not yet started (`start`); null when the host has no socket for it, which the
+   *  transport takes as no route. */
+  async open(offer, iceServers, sid) {
     const stun = stunServers(iceServers);
     const socket = await this.bind();
     if (!socket) return null;
-    let entropy;
+    let entropy, values;
     try {
-      entropy = await randomBytes(2 * TOKEN + SEED + 12 * stun.length);
+      entropy = await randomBytes(SEED + 12 * stun.length + 8 * MAX_PEER_CANDIDATES);
+      values = await hash(sid, LABEL_PUNCH);
     } catch {
       this.close(socket.id);
       return null;
     }
-    return new UdpNegotiation(offer, stun, socket, entropy);
+    return new UdpNegotiation(offer, stun, socket, entropy, values);
   }
 
   /** `{id, port, addresses}` on `port`, or one the OS picks for 0; or null. */
@@ -414,27 +421,28 @@ class Udp {
 /** A negotiation: its sockets, its candidates and the punch, and the connection that becomes
  *  the data link once a path is found. A local link to direct.js, under its own id. */
 class UdpNegotiation {
-  constructor(offer, stun, socket, entropy) {
+  constructor(offer, stun, socket, entropy, values) {
     this.offer = offer;
     this.linkId = udp.nextId();
-    this.token = entropy.subarray(0, TOKEN);
-    /** The token as two words, which every probe is checked against. */
-    this.tokenHi = readU32BE(this.token, 0);
-    this.tokenLo = readU32BE(this.token, 4);
-    /** The challenge every probe carries, which an ack must echo for the path to be taken. */
-    this.challenge = entropy.subarray(TOKEN, 2 * TOKEN);
     /** This end's seed for its connection (quic.js). */
-    this.seed = entropy.subarray(2 * TOKEN, 2 * TOKEN + SEED);
-    const txns = 2 * TOKEN + SEED;
+    this.seed = entropy.subarray(0, SEED);
     /** The STUN servers not yet answered, and each one's answer, the address it saw. */
-    this.asking = stun.map((server, i) => ({ server, txn: entropy.subarray(txns + 12 * i, txns + 12 * i + 12) }));
+    this.asking = stun.map((server, i) => ({ server, txn: entropy.subarray(SEED + 12 * i, SEED + 12 * i + 12) }));
     this.mapped = [];
-    /** direct.js's side: `up(tag, text)`, `open(linkId, channel)` and `closed(linkId)`. */
-    this.sink = null;
-    this.peerToken = null;
-    this.peerCandidates = [];
+    /** The challenges, one for each candidate of the peer's as it is admitted (`addPeer`). */
+    this.challenges = entropy.subarray(SEED + 12 * stun.length);
+    /** This end's probe and ack less the challenge, each its type then this end's value;
+     *  and the peer's value as two words, which every probe and ack is checked against. */
+    const mine = values.subarray(offer ? 0 : 8, offer ? 8 : 16);
+    this.probeHead = concatBytes([Uint8Array.of(TYPE_PROBE), mine]);
+    this.ackHead = concatBytes([Uint8Array.of(TYPE_PROBE_ACK), mine]);
+    this.peerHi = readU32BE(values, offer ? 8 : 0);
+    this.peerLo = readU32BE(values, offer ? 12 : 4);
     /** `socket host port` of each probe the answering end has seen (`MAX_PROBED`). */
     this.probed = new Set();
+    /** direct.js's side: `up(tag, text)`, `open(linkId, channel)` and `closed(linkId)`. */
+    this.sink = null;
+    this.peerCandidates = [];
     /** The addresses of a hard peer's NAT, from its `host:*` candidates. */
     this.peerHard = [];
     this.own = new Set();
@@ -477,7 +485,7 @@ class UdpNegotiation {
 
   /** The description, then the candidates that waited for it. */
   describe() {
-    this.up(this.offer ? RTC_OFFER : RTC_ANSWER, toHex(this.token));
+    this.up(this.offer ? RTC_OFFER : RTC_ANSWER, "");
     const held = this.held ?? [];
     this.held = null;
     for (const c of held) this.up(RTC_CANDIDATE, c);
@@ -492,21 +500,24 @@ class UdpNegotiation {
     else this.up(RTC_CANDIDATE, c);
   }
 
+  /** Admit the peer's candidate `c`, up to the cap, with its probe under a challenge of its
+   *  own; answers it, or the one already admitted at its address, or null. */
   addPeer(c) {
-    if (this.peerCandidates.length + this.peerHard.length >= MAX_PEER_CANDIDATES) return;
+    const known = c.port === 0 ? this.peerHard.find((h) => h.host === c.host)
+      : this.peerCandidates.find((p) => p.host === c.host && p.port === c.port);
+    if (known) return known;
+    const n = this.peerCandidates.length + this.peerHard.length;
+    if (n >= MAX_PEER_CANDIDATES) return null;
+    c.probe = concatBytes([this.probeHead, this.challenges.subarray(8 * n, 8 * n + 8)]);
     if (c.port === 0) {
-      if (this.peerHard.some((h) => h.host === c.host)) return;
       this.peerHard.push(c);
       this.birthday();
-      return;
+      return c;
     }
-    if (this.peerCandidates.some((p) => p.host === c.host && p.port === c.port)) return;
     this.peerCandidates.push(c);
-    if (this.extra && this.extra.length > 0) {
-      const p = this.probePacket();
-      for (const id of this.extra) udp.sendto(id, c, p);
-    }
+    for (const id of this.extra ?? []) udp.sendto(id, c, c.probe);
     this.probe();
+    return c;
   }
 
   /** Ask every STUN server not yet answered, `STUN_RETRY_MS` apart, `STUN_TRIES` times. */
@@ -533,19 +544,9 @@ class UdpNegotiation {
   /** Two STUN servers saw this socket at one address: its NAT keeps one port for all. */
   easy() { return this.mapped.length >= 2 && !this.hard(); }
 
-  /** `[PROBE][peer's token][own token][challenge]`. */
-  probePacket() {
-    const p = new Uint8Array(PROBE_BYTES);
-    p[0] = TYPE_PROBE;
-    p.set(this.peerToken, 1);
-    p.set(this.token, 1 + TOKEN);
-    p.set(this.challenge, 1 + 2 * TOKEN);
-    return p;
-  }
-
   /** Start the probe rounds, once there is someone to probe. */
   probe() {
-    if (this.dead || this.path || this.roundAt < Infinity || !this.peerToken || this.peerCandidates.length === 0) return;
+    if (this.dead || this.path || this.roundAt < Infinity || this.peerCandidates.length === 0) return;
     this.round();
   }
 
@@ -554,11 +555,10 @@ class UdpNegotiation {
   round() {
     this.roundAt = Infinity;
     if (this.dead || this.path) return;
-    const p = this.probePacket();
-    for (const c of this.peerCandidates) udp.sendto(this.socket, c, p);
+    for (const c of this.peerCandidates) udp.sendto(this.socket, c, c.probe);
     if (this.spraying && this.sprayed < SPRAY_MAX) {
       for (const h of this.peerHard) {
-        for (let i = 0; i < SPRAY_EACH; i++) udp.sendto(this.socket, h, p, SPRAY_LOW + Math.floor(Math.random() * SPRAY_PORTS));
+        for (let i = 0; i < SPRAY_EACH; i++) udp.sendto(this.socket, h, h.probe, SPRAY_LOW + Math.floor(Math.random() * SPRAY_PORTS));
       }
       this.sprayed += SPRAY_EACH * this.peerHard.length;
     }
@@ -570,7 +570,7 @@ class UdpNegotiation {
    *  birthday sockets, and an easy end facing a hard one sprays (the header). Each waits
    *  for what it needs to know, and each happens once. */
   birthday() {
-    if (this.rounds * PROBE_MS < BIRTHDAY_AFTER_MS || this.dead || this.path || !this.peerToken) return;
+    if (this.rounds * PROBE_MS < BIRTHDAY_AFTER_MS || this.dead || this.path) return;
     if (this.hard() && this.peerHard.length === 0 && this.peerCandidates.length > 0 && this.extra === null) {
       this.extra = [];
       this.reservedExtra = udp.takeSockets(BIRTHDAY_SOCKETS);
@@ -601,8 +601,7 @@ class UdpNegotiation {
     if (this.dead || this.path) { udp.close(s.id); return; }
     this.extra.push(s.id);
     udp.listen(s.id, this);
-    const p = this.probePacket();
-    for (const c of this.peerCandidates) udp.sendto(s.id, c, p);
+    for (const c of this.peerCandidates) udp.sendto(s.id, c, c.probe);
   }
 
   /** One datagram, to socket `id` from `host`:`port`, which `addr` is as the batch spells it
@@ -621,32 +620,26 @@ class UdpNegotiation {
       if (!this.offer && !this.path && this.probed.has(`${id} ${host} ${port}`)) this.take(id, addr);
       return;
     }
-    if (p.length < PROBE_ACK_BYTES || readU32BE(p, 1) !== this.tokenHi || readU32BE(p, 5) !== this.tokenLo) return;
+    if (p.length !== PROBE_BYTES || readU32BE(p, 1) !== this.peerHi || readU32BE(p, 5) !== this.peerLo) return;
     if (p[0] === TYPE_PROBE) {
-      if (p.length !== PROBE_BYTES) return;
-      this.peerToken ??= p.slice(1 + TOKEN, 1 + 2 * TOKEN);
       if (this.probed.size < MAX_PROBED) this.probed.add(`${id} ${host} ${port}`);
       const from = { host, port, b: addr.slice(0, -2) };
-      // The ack is the probe from the sender's token on, its type written over the last
-      // byte of this end's token.
-      p[TOKEN] = TYPE_PROBE_ACK;
-      udp.sendto(id, from, p.subarray(TOKEN));
-      // Probe back from this socket, so this end's own challenge makes the round trip here
-      // and the path can be taken, even when the source is a candidate already known (which
-      // a birthday socket's peer always is) and the probe rounds would not reach it.
-      if (!this.path) udp.sendto(id, from, this.probePacket());
-      this.addPeer(from);
-    } else if (p[0] === TYPE_PROBE_ACK) {
-      if (p.length !== PROBE_ACK_BYTES) return;
-      if (this.offer && bytesCompare(p.subarray(1 + TOKEN), this.challenge) === 0) this.choose(id, addr);
+      udp.sendto(id, from, concatBytes([this.ackHead, p.subarray(1 + 8)]));
+      // Probe back from this socket, so this end's own probe makes the round trip here and
+      // the path can be taken, even when the source is a candidate already known (which a
+      // birthday socket's peer always is) and the probe rounds would not reach it.
+      const c = this.addPeer(from);
+      if (c && !this.path) udp.sendto(id, from, c.probe);
+    } else if (p[0] === TYPE_PROBE_ACK && this.offer && !this.path && this.echoes(p, host, port)) {
+      this.take(id, addr.slice());
     }
   }
 
-  /** The offering end's path is the peer's address `addr` from socket `id`, which may be a
-   *  birthday socket: the connection is dialed there. */
-  choose(id, addr) {
-    if (this.path || !this.peerToken) return;
-    this.take(id, addr.slice());
+  /** Whether ack `p`, from `host`:`port`, echoes a challenge sent there (the header). */
+  echoes(p, host, port) {
+    const sent = (c) => bytesCompare(c.probe.subarray(1 + 8), p.subarray(1 + 8)) === 0;
+    return this.peerCandidates.some((c) => c.host === host && c.port === port && sent(c)) ||
+      this.peerHard.some((h) => h.host === host && sent(h));
   }
 
   /** The path is socket `id`'s, which may be a birthday socket, to the peer at `remote`: the
@@ -675,17 +668,15 @@ class UdpNegotiation {
   down(tag, text) {
     if (this.dead) return;
     if (tag === RTC_OFFER || tag === RTC_ANSWER) {
-      // An offer reaches only the answering side, an answer only the offering one.
-      if ((tag === RTC_OFFER) === this.offer || !DESCRIPTION.test(text)) { this.close(); return; }
-      if (this.peerToken) return;
-      this.peerToken = fromHex(text);
+      // An offer reaches only the answering side, an answer only the offering one, and a
+      // UDP description is empty.
+      if ((tag === RTC_OFFER) === this.offer || text !== "") { this.close(); return; }
       if (tag === RTC_OFFER) {
         // Up on a later turn, not inside the signal being applied.
         void Promise.resolve().then(() => {
           if (!this.dead && this.held) this.describe();
         });
       }
-      this.probe();
     } else if (tag === RTC_CANDIDATE) {
       const c = candidateOf(text);
       if (!c) { this.close(); return; }
@@ -751,12 +742,13 @@ class UdpNegotiation {
 // Initial is answered with a stateless Retry, and only one that echoes it opens a path
 // (quic.c `OP_SCREEN`), so a spoofed source costs one small answer and no state. The
 // accept is then a link like a TCP accept, held to the same half-open limiter, and to
-// `MAX_QUIC_HALF_OPEN` paths besides, since each holds a connection in quic.wasm's memory.
+// `MAX_QUIC_HALF_OPEN` paths whose msg1 has not opened besides, since each holds a
+// connection in quic.wasm's memory, the longest waiting evicted when they are full.
 
 const QUIC_SCHEME = "quic://";
 /** The label of the host's `udp` listener this transport runs QUIC on. */
 const LISTENER_QUIC = "quic";
-/** The listener's paths whose link is not yet authenticated, at most. */
+/** The listener's paths whose link's msg1 has not opened, at most. */
 const MAX_QUIC_HALF_OPEN = 64;
 /** The Initials one screen takes at most (quic.c `SCREEN_MAX`). */
 const SCREEN_MAX = 2048;
@@ -842,11 +834,6 @@ class QuicListener {
     // A copy of one already let in.
     const known = this.routes.get(word);
     if (known) { known.feed(d); return; }
-    let halfOpen = 0;
-    for (const link of this.links.values()) {
-      if (!link.authed) halfOpen++;
-    }
-    if (halfOpen >= MAX_QUIC_HALF_OPEN) return;
     const linkId = udp.nextId();
     const quic = new QuicPath(() => this.gone(quic, linkId));
     quic.words = [word];
@@ -861,6 +848,10 @@ class QuicListener {
     this.links.set(quic, link);
     // Refused by the limiter: nothing was opened.
     if (link.closed) { quic.fail(); return; }
+    // Past the cap, the longest waiting whose msg1 has not opened goes, as the limiter's
+    // unverified tier evicts (core.js `LinkLimiter`).
+    const waiting = [...this.links.values()].filter((l) => !l.closed && l.slot.tier === "unverified");
+    if (waiting.length > MAX_QUIC_HALF_OPEN) waiting[0].abort();
     runOnQuic(link, quic);
     quic.feed(d);
     const remote = d.slice(0, 1 + n + 2);

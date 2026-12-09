@@ -615,10 +615,12 @@ class Link {
     return step.catch(() => { this.refuse(); });
   }
 
-  /** The peer sent something unacceptable: abort once authenticated, stall before
-   *  (framing errors included), so a stranger learns nothing (docs/TRANSPORT.md, Refusals are silent). */
+  /** The peer sent something unacceptable: a responder stalls before authentication
+   *  (framing errors included), so a stranger learns nothing (docs/TRANSPORT.md,
+   *  Refusals); otherwise the link aborts. A dialer has nothing to conceal from the peer
+   *  it dialed, and silence would only hold the link until its deadline. */
   refuse() {
-    if (this.authed) this.abort(true);
+    if (this.authed || this.weDialed) this.abort(true);
     else this.stall();
   }
 
@@ -768,28 +770,28 @@ class Link {
     await this.wire(w2);
   }
 
+  /** The receiver must prove the dialed key. This end has nothing to conceal from it, so
+   *  every failure closes (`refuse`). */
   async onMsg2(w2) {
-    if (w2.length !== M2_LEN) { this.stall(); return; }
+    if (w2.length !== M2_LEN) { this.refuse(); return; }
     const head = w2.slice(0, EPH_LEN + KEM_CT_LEN);
     const ephR = head.slice(0, EPH_LEN);
     const kemCt = head.slice(EPH_LEN);
     // Each secret is the link's as soon as it exists, as in `onMsg1`.
     const dh = await scalarmult(this.myEph.privateKey, ephR);
-    if (!dh.ok) { this.stall(); return; }
+    if (!dh.ok) { this.refuse(); return; }
     this.ee = dh.x;
     const kem = await kemDecaps(this.myKem.privateKey, kemCt);
-    if (!kem.ok) { this.stall(); return; }
+    if (!kem.ok) { this.refuse(); return; }
     this.kemSecret = kem.sharedSecret;
     const hs = await hash(this.th, head);
     const r = await this.openZero(
       await this.kdf([this.ee, this.kemSecret], hs, LABEL_M2),
       w2.slice(EPH_LEN + KEM_CT_LEN));
-    if (!r.ok) { this.stall(); return; }
-    // The receiver must prove the dialed key. This end has sent nothing identifying yet,
-    // so a failure closes instead of stalling.
+    if (!r.ok) { this.refuse(); return; }
     const idR = fromHex(this.dialedPeerId);
     if (bytesCompare(idR, ownPk) === 0) { this.abort(); return; }
-    if (!(await verify(idR, r.pt.subarray(0, SIG_LEN), channelIdentityMessage(this.root, hs, idR)))) { this.abort(true); return; }
+    if (!(await verify(idR, r.pt.subarray(0, SIG_LEN), channelIdentityMessage(this.root, hs, idR)))) { this.refuse(); return; }
     if (this.lint && !admits(idR)) { this.abort(true); return; }
     this.peerPubkey = idR; this.peerId = this.dialedPeerId;
     this.peerIncarnation = toHex(r.pt.subarray(SIG_LEN));

@@ -78,7 +78,7 @@ The labels, `DOMAIN_channel` and `DOMAIN_link_scope` are in Constants. `contact`
 - **Suite `0x04`** is the only suite: Ed25519 identity, ephemeral X25519 and ML-KEM-768, contact secret, SHA-256, AES-256-GCM records. There is no list, fallback or negotiation, and an unknown id draws silence. The suite byte is folded into `h1`, so both signatures cover it.
 - **A dial pins its peer, and the receiver's key never travels.** The initiator checks `sig_r` against the key it dialed; `id_r` is in the signed message but not on the wire. A signature under any other key, the initiator's own included, closes the link before the initiator names itself.
 - **Ordering.** A responder sends nothing until a msg1 opens under its contact secret or one of its other secrets (§12.6.3). The responder proves itself at msg2; the initiator names itself at msg3, only to a responder it has verified. The initiator authenticates the responder at 1 RTT and may send records right behind msg3; the responder authenticates the initiator at 1.5 RTT.
-- **Refusals.** A responder refuses a wrong contact secret, wrong network, malformed message or bad msg3 by doing nothing until its deadline. An initiator the responder's peer list declines at msg3 is closed at once. An initiator closes on a bad msg2 (wrong signature, its own key, a peer it declines).
+- **Refusals.** A responder refuses a wrong contact secret, wrong network, malformed message or bad msg3 by doing nothing until its deadline. An initiator the responder's peer list declines at msg3 is closed at once. An initiator closes on any bad msg2 (malformed, a seal that does not open, a wrong signature, its own key, a peer it declines): it has nothing to conceal from the peer it dialed.
 - **Incarnation.** `inc` is 8 random bytes a node's transport draws once when it starts, so it names one run of the node. It is sealed under a key only the sender of the signed message can hold, and the transcript binds it. When a link authenticates, the node aborts its other links to that peer from a different incarnation: an earlier run stopped without a goodbye, which a UDP path does not report until its idle timeout. Two live runs under one key therefore displace each other's links; one key is one running node.
 - **Double connect.** When two nodes dial each other, both keep the link the smaller peer id dialed. Only links from the same incarnation count as a double connect. Only the loser's dialer closes it: a dialer may already have sent records behind msg3, so the accepting end stops routing to the losing link but reads it until the dialer's end-of-stream record.
 - **Cost.** Each end makes one Ed25519 signature, one verification and one X25519 exchange; the initiator also generates an ML-KEM-768 keypair and decapsulates, and the responder encapsulates.
@@ -213,14 +213,14 @@ Two peers on a relayed link try to replace it with a direct one. The smaller pee
 ```
 
 - `o`: a WebRTC offer, its SDP.
-- `u`: a UDP offer, the offering end's token.
-- `a`: the answer to either, SDP or the answering end's token.
+- `u`: a UDP offer, empty.
+- `a`: the answer to either: SDP, or empty for a UDP path.
 - `c`: a candidate.
 - `x`: decline; the answering end has no path of the kind offered.
 
 `sid` is 32 random bytes naming one negotiation, so a signal for one an end has dropped is ignored. All of a negotiation's signals go on one link, so a candidate never overtakes its description. Each side learns its public address from STUN at the relay the pair is linked through (`stun:<relay host>:3478` and `:3479`), which already sees that address, so no third party learns it.
 
-**Binding.** The data link runs the same handshake with `sid` as its contact secret: the offering end as initiator, pinned to the peer, and the answering end accepting that peer's key and no other. Only the two ends ever saw `sid`, since it crossed only in records.
+**Binding.** The data link runs the same handshake with `sid` as its contact secret: the offering end as initiator, pinned to the peer, and the answering end accepting that peer's key and no other. Only the two ends ever saw `sid`, since it crossed only in records, which is also why it keys a UDP punch (UDP paths).
 
 **Switching over.** A peer's direct links carry its traffic whenever it has one. The end that accepted the direct link, which authenticates last, stops writing its relayed links, keeps reading them, and sends control tag `0x00` asking the peer to close them, which the peer does behind the last record it sent there. Both ends must stop writing before either closes, or a record still crossing the relay is lost. A failed or declined upgrade leaves the relayed link in place. A direct path that fails is not restarted: its links close and the next send dials through the relay again.
 
@@ -230,15 +230,17 @@ Two peers on a relayed link try to replace it with a direct one. The smaller pee
 
 A UDP path is WebRTC less what a browser requires: punching, then a QUIC connection whose handshake is the channel handshake in TLS's place, so every packet past it is sealed under keys only the two authenticated ends hold.
 
-- **Token and candidates.** A UDP description is the end's token, 8 random bytes in hex. A candidate is `host:port`, IPv6 as `[host]:port` in RFC 5952 form: one per machine address (not link-local), then each STUN-reported address. When two STUN answers differ, the end's NAT maps per destination, and it also sends `host:*` for each address they named.
+- **Candidates.** A UDP description is empty: the punch takes what it needs from `sid`. A candidate is `host:port`, IPv6 as `[host]:port` in RFC 5952 form: one per machine address (not link-local), then each STUN-reported address. When two STUN answers differ, the end's NAT maps per destination, and it also sends `host:*` for each address they named.
 - **Probes.** QUIC packets have bit `0x40` of byte 0 set; probes have it clear:
 
   ```
-  PROBE      [0x30][receiver's token 8][sender's token 8][challenge 8]
-  PROBE_ACK  [0x31][receiver's token 8][the probe's challenge 8]
+  PROBE      [0x30][sender's value 8][challenge 8]
+  PROBE_ACK  [0x31][sender's value 8][the probe's challenge 8]
+
+  values = H(sid ‖ LABEL_punch) = offering end's 8 ‖ answering end's 8 ‖ unused 16
   ```
 
-  Once an end has the peer's token and a candidate, it probes every candidate (at most 16) every 50 ms and acks every probe to wherever it came from. A probe without the receiver's token is dropped. The offering end takes as its path the first ack that echoes its challenge and dials QUIC from that socket; the answering end takes the socket the first QUIC packet reaches, from an address whose probe it has seen. A probe's source counts as a candidate, so ends behind NATs that keep one public port per socket meet.
+  Once an end has a candidate of the peer's, it probes every candidate (at most 16) every 50 ms, each under a random challenge of its own (a `host:*` under one for all its ports), and acks every probe to wherever it came from, echoing its challenge. A probe or ack without the peer's value is dropped. The offering end takes as its path the first ack that echoes the challenge sent to the ack's address, and dials QUIC from the socket it reached; the answering end takes the socket the first QUIC packet reaches, from an address whose probe it has seen. A probe's source counts as a candidate, so ends behind NATs that keep one public port per socket meet. An ack replayed from another address echoes the wrong challenge, so only someone who saw the probe sent to an address can aim the offering end's connection there.
 - **Hard NATs.** If the plain punch has not succeeded after 1 s and exactly one end sent `host:*`, that end opens 256 more sockets and probes from each, while the other end probes random ports above 1023 at the `host:*` addresses, 64 every 50 ms and 4,096 in all. With 256 of 64,512 ports open, 99 runs in 100 land within 1,160 probes. Two such ends stay relayed.
 
 The punch and the connection run in the transport's own realm, where the handshake already parses a stranger's bytes, never in the host.
@@ -264,7 +266,7 @@ Packets are protected as RFC 9001 §5.3 and §5.4.3 describe for `TLS_AES_256_GC
 | Handshake | `KDF(ee ‖ pq ‖ contact, h2, LABEL_hs_i2r)` | `KDF(ee ‖ pq ‖ contact, h2, LABEL_hs_r2i)` |
 | 1-RTT | `k_i2r` | `k_r2i` |
 
-`0³²` is 32 zero bytes, `KDF`, `h2`, `k_i2r` and `k_r2i` are the handshake's (Handshake), and the Handshake labels are in Constants. Initial keys are fixed, not derived from the connection ID, and stay the same after a Retry: msg1 and msg2 conceal themselves, so the Initial level needs only integrity against damage. A 1-RTT key update (RFC 9001 §6) ratchets each secret to `K(s, "seedkernel-quic-update-v1")` and keeps the header-protection key. An end updates after 2²⁴ packets.
+`0³²` is 32 zero bytes, `KDF`, `h2`, `k_i2r` and `k_r2i` are the handshake's (Handshake), and the Handshake labels are in Constants. Initial keys are fixed, not derived from the connection ID, and stay the same after a Retry: msg1 and msg2 conceal themselves, so the Initial level needs only integrity against damage. A 1-RTT key update (RFC 9001 §6) ratchets each secret to `K(s, "seedkernel-quic-update-v1")` and keeps the header-protection key.
 
 **CRYPTO data** at each level is a run of `[kind u8][len u16][body]`, where kind 1 is a channel handshake message and kind 2 is this end's QUIC transport parameters (RFC 9000 §18 encoding). Any other kind, or CRYPTO data at the 1-RTT level, fails the connection.
 
@@ -281,13 +283,15 @@ The client's parameters cross at Initial too, as a TLS ClientHello carries them,
 
 **Transport parameters a peer should match**: `max_idle_timeout` 30 s, the stream and connection windows 4 MiB, no greasing of the fixed bit (RFC 9287), since the fixed bit is how a UDP socket tells QUIC packets from probes. An end sends a keep-alive after 5 s of silence, which holds NAT mappings open. A path starts at 1200-byte packets and probes up to 1452 (RFC 8899).
 
+**The heap.** All of a node's connections live in quic.wasm's one heap, capped at 48 MiB, and a peer chooses much of what its own holds: up to a window past a gap it leaves in its stream, up to a window this end has not read, and up to a window this end sent and the peer has not acked. So each allocation is charged to its connection, and one that does not fit closes the connection holding the most of the heap and tries again. A peer that pins its windows loses its own connection before any that holds less; an honest connection holding more, as a fast transfer far away can, goes first. The closed connection's peer hears nothing and gives up at its idle timeout.
+
 ### QUIC listeners
 
 A node can be dialed over QUIC directly at `quic://ip:port`, with no relay and no punch, as a TCP listener is dialed. The destination is an IP address, since a client takes its connection only from the address it dials. Past the first packets the connection is a UDP path's.
 
 - **Retry.** An Initial addressed to no connection and carrying no token is answered with a stateless Retry. Only an Initial that echoes the Retry's token, from the address the Retry went to, opens a connection. So a spoofed source costs the listener one answer smaller than what it sent and no state, and every connection's address is validated from its first packet. A forged Retry fails the handshake, since the server's transport parameters name the Retry's source connection ID under the Handshake keys. The cost is one round trip per dial.
 - **Retry integrity.** The Retry integrity tag is RFC 9001 §5.8's, over the same pseudo-packet with the same version 1 nonce, but sealed with AES-256-GCM under the fixed key `K(0³², "seedkernel-quic-retry-v1")`. Like RFC 9001's fixed key, it proves only that the Retry was not damaged. The token's contents and the Retry's source connection ID are the listener's own; a client only echoes them, as RFC 9000 §8.1 has it. The shipped listener makes the token `[odcid len u8][odcid][issued f64]`, good for 10 s, and the source connection ID the first 16 bytes of HMAC-SHA256 over the client's address and the token under a key drawn at start, so the ID is the token's MAC and the listener keeps no state.
-- **Accepting.** A connection's link is an accept like a TCP one: open to whoever holds the contact secret, since msg1 crosses in the first Initial, and counted against the half-open budgets and the per-source cap.
+- **Accepting.** A connection's link is an accept like a TCP one: open to whoever holds the contact secret, since msg1 crosses in the first Initial, and counted against the half-open budgets and the per-source cap. A listener also holds at most 64 connections whose msg1 has not opened, since each holds state in quic.wasm, and a new one evicts the longest waiting of them, as the unverified budget does; one whose msg1 opened is held to the later budgets alone. A connection the budgets refuse evicts nothing and opens nothing in quic.wasm.
 
 ---
 
@@ -302,6 +306,7 @@ The values a peer must match.
 | Message widths | msg1 1,233 B, msg2 1,208 B, msg3 120 B | each accepted only at its exact width |
 | `DOMAIN_channel` | `"seedkernel-channel-id-v1\0"` | seeds `root` and prefixes both signatures' messages; a format tag inside `DOMAIN_link_scope`, never transmitted |
 | `LABEL_probe` | `"seedkernel-c-probe-v1\0"` | |
+| `LABEL_punch` | `"seedkernel-udp-punch-v1\0"` | gives each end's UDP punch value |
 | `LABEL_msg2` | `"seedkernel-c-msg2-v1\0"` | |
 | `LABEL_msg3` | `"seedkernel-c-msg3-v1\0"` | |
 | `LABEL_i2r` | `"seedkernel-session-i->r-v1\0"` | |
@@ -319,7 +324,7 @@ The values a peer must match.
 | `REJECT_AFTER_EPOCHS` | 65536 (2¹⁶) | epoch ceiling; reaching it retires the link |
 | Frame kinds | `req 0x00`, `res 0x01`, `ctl 0x02`, `noReply 0x80` | Requests |
 | Relay wire | path `/v1/`, types `0x01`, `0x05`, `0x06`, `0x08` | Relays |
-| UDP probes | `0x30`, `0x31`, token 8, challenge 8 | UDP paths |
+| UDP probes | `0x30`, `0x31`, value 8, challenge 8 | UDP paths |
 
 ## Limits
 
@@ -335,7 +340,7 @@ The values a peer must match.
 
 A room's secret is derived from its name, so a room with a guessable name is open in the same way.
 
-**Whoever sees a link's packets can cut it.** On TCP and WebSocket, anyone who sees the packets can forge a reset, or bytes the record layer refuses, and the link closes; nothing reads or forges a record this way. A UDP path is open to this only during its handshake, in the Initial packets; after that every packet is sealed.
+**Whoever sees a link's packets can cut it.** On TCP and WebSocket, anyone who sees the packets can forge a reset, or bytes the record layer refuses, and the link closes; nothing reads or forges a record this way. A UDP path is open to this only before it is up, in its punch, whose probes cross in the clear, and in its Initial packets; after that every packet is sealed. A punch cut this way leaves the pair on the relay.
 
 **A recorded msg1 can be replayed once.** A replay draws a msg2 nobody can open without the ephemeral private key, but it shows that the holder of that contact secret is at the address replayed to, so a recording tracks a node across address changes. The spent set makes a recording worth one answer rather than one per copy, but it is bounded and does not survive a restart. Closing this needs freshness in msg1 (a challenge costing a round trip, a clock like WireGuard's timestamp, or a seen-set that survives restarts), and none is taken: this is the replay linkability Noise grades `XK` down for.
 

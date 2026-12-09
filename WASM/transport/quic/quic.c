@@ -18,6 +18,7 @@
 // Every packet is AES-256-GCM with AES-256 header protection, as RFC 9001 §5.4.3 has for
 // that suite, sealed by the host (`host_crypto`); the derivations, the tokens and the DRBG
 // are HMAC-SHA256 over the host's SHA-256.
+#include <malloc.h>
 #include <ngtcp2/ngtcp2.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -176,6 +177,10 @@ static ngtcp2_tstamp ts_of(double ms) { return EPOCH_NS + (uint64_t)((ms > 0 ? m
 
 // ── keys ─────────────────────────────────────────────────────────────────────
 
+typedef struct path path;
+static void *grab(path *p, void *old, size_t n);
+static void release(path *p, void *b);
+
 __attribute__((import_module("host_crypto"), import_name("sha256")))
 void host_sha256(uint8_t *dest, const uint8_t *msg, size_t n);
 
@@ -215,9 +220,10 @@ static void kdf(uint8_t out[32], const uint8_t key[32], const char *label) {
   hmac(out, key, label, strlen(label), NULL, 0);
 }
 
-/** A secret's packet key, as an AEAD or header-protection context holds it. */
-static void *key_of(const uint8_t secret[32], const char *label) {
-  uint8_t *k = malloc(32);
+/** A secret's packet key, as an AEAD or header-protection context holds it, on `p`'s share
+ *  of the heap. */
+static void *key_of(path *p, const uint8_t secret[32], const char *label) {
+  uint8_t *k = grab(p, NULL, 32);
   if (k) kdf(k, secret, label);
   return k;
 }
@@ -247,12 +253,12 @@ typedef struct {
   ngtcp2_crypto_cipher_ctx hp[2];
 } level_keys;
 
-static int level_keys_of(const uint8_t *secrets, level_keys *l) {
+static int level_keys_of(path *p, const uint8_t *secrets, level_keys *l) {
   for (int d = 0; d < 2; d++) {
     const uint8_t *s = secrets + 32 * d;
     iv_of(l->iv[d], s);
-    l->aead[d].native_handle = key_of(s, "seedkernel-quic-key-v1");
-    l->hp[d].native_handle = key_of(s, "seedkernel-quic-hp-v1");
+    l->aead[d].native_handle = key_of(p, s, "seedkernel-quic-key-v1");
+    l->hp[d].native_handle = key_of(p, s, "seedkernel-quic-hp-v1");
     if (!l->aead[d].native_handle || !l->hp[d].native_handle) return -1;
   }
   return 0;
@@ -274,7 +280,6 @@ static int level_keys_of(const uint8_t *secrets, level_keys *l) {
  *  writes waits in the realm, so a sender faster than its path costs the module nothing. */
 #define QUEUE_MAX (256u * 1024)
 
-typedef struct path path;
 struct path {
   uint32_t id, socket;
   int server;
@@ -324,10 +329,56 @@ struct path {
   int fin_wanted, fin_sent;
   uint8_t events;
   int finished_told, closed;
+  /** What of the heap the connection holds (`grab`), and the allocator its ngtcp2 one draws
+   *  through. */
+  size_t heap;
+  ngtcp2_mem mem;
   path *next;
 };
 
 static path *paths;
+
+// ── the heap ─────────────────────────────────────────────────────────────────
+
+// Every path's connection lives in this module's one heap, and a peer chooses much of what
+// its own holds: the stream past a gap it leaves, the window's worth of what this end has
+// not read, what this end sent and the peer has not acked. So each allocation is charged
+// to its path, and one that does not fit closes the connection holding the most of the heap
+// and tries again: whoever holds the most is the first to go, and never one holding less.
+
+static void evict(path *p);
+
+/** `old` made `n` bytes, or `n` new ones, charged to `p` (to no one if NULL): NULL once every
+ *  connection holding more than `p`'s is closed and they still do not fit. `p`'s own is
+ *  never closed here, so this may run inside any call on it. */
+static void *grab(path *p, void *old, size_t n) {
+  size_t was = old ? malloc_usable_size(old) : 0;
+  void *b;
+  while (!(b = realloc(old, n))) {
+    path *big = NULL;
+    for (path *q = paths; q; q = q->next) {
+      if (q != p && q->conn && q->heap > (big ? big->heap : p ? p->heap : 0)) big = q;
+    }
+    if (!big) return NULL;
+    evict(big);
+  }
+  if (p) p->heap += malloc_usable_size(b) - was;
+  return b;
+}
+
+static void release(path *p, void *b) {
+  if (p && b) p->heap -= malloc_usable_size(b);
+  free(b);
+}
+
+static void *mem_malloc(size_t n, void *p) { return grab(p, NULL, n); }
+static void mem_free(void *b, void *p) { release(p, b); }
+static void *mem_realloc(void *b, size_t n, void *p) { return grab(p, b, n); }
+static void *mem_calloc(size_t k, size_t n, void *p) {
+  void *b = grab(p, NULL, k * n);
+  if (b) memset(b, 0, k * n);
+  return b;
+}
 
 /** The Initial keys, fixed: the link's first two messages conceal themselves. */
 static int install_initial(path *p) {
@@ -337,7 +388,7 @@ static int install_initial(path *p) {
   ngtcp2_crypto_ctx c = crypto_ctx();
   kdf(s + (p->server ? 32 : 0), fixed, "seedkernel-quic-initial-client-v1");
   kdf(s + (p->server ? 0 : 32), fixed, "seedkernel-quic-initial-server-v1");
-  if (level_keys_of(s, &l)) return -1;
+  if (level_keys_of(p, s, &l)) return -1;
   ngtcp2_conn_set_initial_crypto_ctx(p->conn, &c);
   return ngtcp2_conn_install_initial_key(p->conn, &l.aead[1], l.iv[1], &l.hp[1], &l.aead[0], l.iv[0], &l.hp[0], 12);
 }
@@ -356,7 +407,7 @@ static int submit_params(path *p, ngtcp2_encryption_level lv) {
 static int install_handshake(path *p, const uint8_t *secrets) {
   level_keys l;
   ngtcp2_crypto_ctx c = crypto_ctx();
-  if (level_keys_of(secrets, &l)) return -1;
+  if (level_keys_of(p, secrets, &l)) return -1;
   ngtcp2_conn_set_crypto_ctx(p->conn, &c);
   if (ngtcp2_conn_install_rx_handshake_key(p->conn, &l.aead[1], l.iv[1], 12, &l.hp[1])) return -1;
   // The server's own parameters are complete once its handshake keys are in.
@@ -367,7 +418,7 @@ static int install_handshake(path *p, const uint8_t *secrets) {
 /** The link's session keys, this end's then the peer's, as the 1-RTT secrets. */
 static int install_data(path *p, const uint8_t *secrets) {
   level_keys l;
-  if (level_keys_of(secrets, &l)) return -1;
+  if (level_keys_of(p, secrets, &l)) return -1;
   if (ngtcp2_conn_install_rx_key(p->conn, secrets + 32, 32, &l.aead[1], l.iv[1], 12, &l.hp[1])) return -1;
   return ngtcp2_conn_install_tx_key(p->conn, secrets, 32, &l.aead[0], l.iv[0], 12, &l.hp[0]);
 }
@@ -501,19 +552,19 @@ static int update_key_cb(ngtcp2_conn *conn, uint8_t *rx_secret, uint8_t *tx_secr
   kdf(rx_secret, cur_rx, "seedkernel-quic-update-v1");
   iv_of(tx_iv, tx_secret);
   iv_of(rx_iv, rx_secret);
-  tx_ctx->native_handle = key_of(tx_secret, "seedkernel-quic-key-v1");
-  rx_ctx->native_handle = key_of(rx_secret, "seedkernel-quic-key-v1");
+  tx_ctx->native_handle = key_of(ud, tx_secret, "seedkernel-quic-key-v1");
+  rx_ctx->native_handle = key_of(ud, rx_secret, "seedkernel-quic-key-v1");
   return tx_ctx->native_handle && rx_ctx->native_handle ? 0 : NGTCP2_ERR_CALLBACK_FAILURE;
 }
 
 static void delete_aead_cb(ngtcp2_conn *conn, ngtcp2_crypto_aead_ctx *c, void *ud) {
   if (c->native_handle) wipe(c->native_handle, 32);
-  free(c->native_handle);
+  release(ud, c->native_handle);
 }
 
 static void delete_cipher_cb(ngtcp2_conn *conn, ngtcp2_crypto_cipher_ctx *c, void *ud) {
   if (c->native_handle) wipe(c->native_handle, 32);
-  free(c->native_handle);
+  release(ud, c->native_handle);
 }
 
 // ── Retry ────────────────────────────────────────────────────────────────────
@@ -691,7 +742,7 @@ static int recv_stream_data_cb(ngtcp2_conn *conn, uint32_t flags, int64_t id, ui
     if (p->rlen + n > p->rcap) {
       size_t cap = p->rcap ? p->rcap : 64 * 1024;
       while (cap < p->rlen + n) cap *= 2;
-      uint8_t *b = realloc(p->rbuf, cap);
+      uint8_t *b = grab(p, p->rbuf, cap);
       if (!b) return NGTCP2_ERR_CALLBACK_FAILURE;
       p->rbuf = b;
       p->rcap = cap;
@@ -703,7 +754,7 @@ static int recv_stream_data_cb(ngtcp2_conn *conn, uint32_t flags, int64_t id, ui
 }
 
 static void free_chunk(path *p, uint64_t c) {
-  free(p->chunk[c % CHUNKS]);
+  release(p, p->chunk[c % CHUNKS]);
   p->chunk[c % CHUNKS] = NULL;
 }
 
@@ -773,18 +824,35 @@ static path *find(uint32_t id) {
   return NULL;
 }
 
+/** Everything the connection holds of the heap, freed. */
+static void shed(path *p) {
+  if (p->conn) ngtcp2_conn_del(p->conn);
+  p->conn = NULL;
+  release(p, p->rbuf);
+  p->rbuf = NULL;
+  p->rhead = p->rlen = p->rcap = 0;
+  for (uint64_t c = 0; c < CHUNKS; c++) {
+    free_chunk(p, c);
+  }
+}
+
+/** The connection ends for the heap it holds, which goes back at once. The path stays,
+ *  closed, until the realm, told on its next turn, drops it; the peer hears nothing, and
+ *  gives up at its idle timeout. */
+static void evict(path *p) {
+  shed(p);
+  p->closed = 1;
+  p->events |= E_CLOSED;
+}
+
 static void drop(uint32_t id) {
   for (path **pp = &paths; *pp; pp = &(*pp)->next) {
     if ((*pp)->id != id) continue;
     path *p = *pp;
     *pp = p->next;
-    if (p->conn) ngtcp2_conn_del(p->conn);
-    free(p->rbuf);
-    for (uint64_t c = 0; c < CHUNKS; c++) {
-      free_chunk(p, c);
-    }
+    shed(p);
     wipe(p, sizeof *p);
-    free(p);
+    release(NULL, p);
     return;
   }
 }
@@ -812,8 +880,10 @@ static int op_open(reader *r) {
   const uint8_t *listen_key = !client && r->at < r->n ? take(r, 32) : NULL;
   if (r->bad) return -1;
   drop(id);
-  path *p = calloc(1, sizeof *p);
+  path *p = grab(NULL, NULL, sizeof *p);
   if (!p) return -1;
+  memset(p, 0, sizeof *p);
+  p->mem = (ngtcp2_mem){p, mem_malloc, mem_free, mem_calloc, mem_realloc};
   p->id = id;
   p->socket = socket;
   p->server = !client;
@@ -837,10 +907,10 @@ static int op_open(reader *r) {
     rand_cb(dcid.data, 16, &rc);
     rand_cb(scid.data, 16, &rc);
     ngtcp2_path path = path_of(p, &remote);
-    uint8_t *rk = malloc(32);
+    uint8_t *rk = grab(p, NULL, 32);
     if (rk) retry_key(rk);
-    if (!rk || ngtcp2_conn_client_new(&p->conn, &dcid, &scid, &path, NGTCP2_PROTO_VER_V1, &cb, &st, &tp, NULL, p)) {
-      free(rk);
+    if (!rk || ngtcp2_conn_client_new(&p->conn, &dcid, &scid, &path, NGTCP2_PROTO_VER_V1, &cb, &st, &tp, &p->mem, p)) {
+      release(p, rk);
       p->conn = NULL;
       drop(id);
       return -1;
@@ -880,7 +950,7 @@ static int accept_from(path *p, const ngtcp2_sockaddr_union *from, const uint8_t
   scid.datalen = 16;
   rand_cb(scid.data, 16, &rc);
   ngtcp2_path path = path_of(p, from);
-  if (ngtcp2_conn_server_new(&p->conn, &hd.scid, &scid, &path, hd.version, &cb, &st, &tp, NULL, p)) {
+  if (ngtcp2_conn_server_new(&p->conn, &hd.scid, &scid, &path, hd.version, &cb, &st, &tp, &p->mem, p)) {
     p->conn = NULL;
     return -1;
   }
@@ -947,7 +1017,7 @@ static uint32_t accept_write(path *p, const uint8_t *w, size_t n) {
   size_t done = 0;
   while (done < n && p->end < limit) {
     uint8_t **c = &p->chunk[(p->end / CHUNK) % CHUNKS];
-    if (!*c && !(*c = malloc(CHUNK))) break;
+    if (!*c && !(*c = grab(p, NULL, CHUNK))) break;
     size_t at = (size_t)(p->end % CHUNK), run = CHUNK - at;
     if (run > n - done) run = n - done;
     if (run > limit - p->end) run = (size_t)(limit - p->end);
@@ -1132,7 +1202,7 @@ static int op_turn(reader *r) {
   }
   // A path with nothing to hand over holds no buffer for it.
   if (p->rlen == 0 && p->rbuf) {
-    free(p->rbuf);
+    release(p, p->rbuf);
     p->rbuf = NULL;
     p->rhead = p->rcap = 0;
   }

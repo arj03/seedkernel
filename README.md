@@ -117,12 +117,12 @@ Native and Node:
 
 | Component | Size |
 |---|---|
-| **Host blob** (`build/host.skb`), which the native and Node loaders run | 1.50 MiB |
-| of which the host script (`build/host.js`) | 238 KiB |
+| **Host blob** (`build/host.skb`), which the native and Node loaders run | 1.51 MiB |
+| of which the host script (`build/host.js`) | 240 KiB |
 | of which `qjs.wasm`, the realm engine, built for size | 635 KiB |
 | of which `libsodium.wasm` | 278 KiB |
 | of which `mldsa65.wasm` | 16 KiB |
-| of which the transport bundle (`build/transport.skb`): its guest, `ws.wasm`, `mlkem768.wasm` (12 KiB) and `quic.wasm` (234 KiB) | 368 KiB |
+| of which the transport bundle (`build/transport.skb`): its guest, `ws.wasm`, `mlkem768.wasm` (12 KiB) and `quic.wasm` (235 KiB) | 369 KiB |
 | **Native binary** per `GOOS`/`GOARCH`, built with `-tags wazero_nointerp,wazero_nodwarf -ldflags="-s -w"`: wazero with its compiler backend (~2.9 MiB), the Go runtime (~1.3 MiB), the host blob above, gzipped (~0.6 MiB), and the loader itself (~0.4 MiB) | ~5.3 MiB |
 
 Browser:
@@ -143,7 +143,7 @@ All three targets share bundle admission, policy and routing, and a networked no
 | **JS** (browser + Node) | the Node platform and loader, the browser platform, the WebAssembly engine table, sockets, the `fs` backend, worker-backed modules, entry points | 1,336 TS |
 | **Native** (Go) | the loader: QuickJS embedding, the event loop, the engine table over wazero, raw net, fs and UDP | 1,880 Go |
 
-The transport bundle sits outside these totals: 3,071 lines of `transport/src/*.js` plus its private modules `ws.wasm`, `mlkem768.wasm` and `quic.wasm` (ngtcp2).
+The transport bundle sits outside these totals: 3,054 lines of `transport/src/*.js` plus its private modules `ws.wasm`, `mlkem768.wasm` and `quic.wasm` (ngtcp2).
 
 ## Download
 

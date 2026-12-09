@@ -456,7 +456,7 @@ await test("handshake messages are exact-length: a trailing byte is refused", as
 await test("an exact-size invalid handshake latches before repeated KEM work", async (keep) => {
   // A malformed msg2 has the right public shape, so the initiator has to do its DH and
   // ML-KEM decapsulation before the concealed tag can reject it. After that rejection ends
-  // the exchange, replaying the same body must be a cheap silent stall; decapsulating again
+  // the exchange, replaying the same body must cost nothing; decapsulating again
   // would let one socket turn bandwidth into repeated PQ work.
   let invalidMsg2 = null;
   let fromB = 0;
@@ -478,6 +478,9 @@ await test("an exact-size invalid handshake latches before repeated KEM work", a
   await settle(750); // let the initiator finish its decapsulation
   const afterFirstFailure = initiatorKemCalls;
   assert(afterFirstFailure > 0, "the initiator must have reached ML-KEM at all");
+  // It has nothing to conceal from the peer it dialed, so it closes rather than waiting
+  // out its deadline.
+  assert(st.a.closed && st.a.reason === "refused", `a msg2 that does not open must close the initiator, got ${st.a.reason}`);
 
   for (let i = 0; i < 8; i++) chans[0].msg(invalidMsg2);
   await settle(750);

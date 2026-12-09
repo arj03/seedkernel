@@ -37,6 +37,13 @@ const { test, assert, summary } = testkit();
 const enc = new TextEncoder();
 const settle = (ms = 50) => new Promise((r) => setTimeout(r, ms));
 const CREDIT = 1 << 20, MAX_READ = 256 * 1024;
+const sha256 = (...parts) => nodeCrypto.createHash("sha256").update(Buffer.concat(parts)).digest();
+
+/** The negotiation id both ends of a test's negotiation share (direct.js `sid`), and the
+ *  values it gives their probes (udp.js): the offering end's first 8 bytes, then the
+ *  answering end's. */
+const SID = Buffer.alloc(32, 5);
+const VALUES = sha256(SID, Buffer.from("seedkernel-udp-punch-v1\0"));
 
 // ── the transport's UDP parts, in a realm of their own ───────────────────────
 
@@ -59,13 +66,14 @@ function wakeBy(at) {
 function dueIn(ms) { const at = now() + ms; wakeBy(at); return at; }
 function callRetried(name, bytes) { void host.call(name, bytes).catch(() => {}); }
 function randomBytes(n) { return host.call("crypto/random", argU32(n)); }
+function hash(...parts) { return host.call("crypto/sha256", parts); }
 const udp = new Udp();
 globalThis.__handle = (input) => {
   const { op, args } = readOp(input.subarray(33)); // after the host's [kind][caller 32]
   if (op === "datagrams") udp.onDatagrams(new Reader(args));
   return Promise.resolve(EMPTY);
 };
-globalThis.__open = (offer, iceServers) => udp.open(offer, iceServers);
+globalThis.__open = (offer, iceServers, sid) => udp.open(offer, iceServers, sid);
 globalThis.__stop = () => { clearTimeout(wakeTimer); for (const n of [...udp.live]) n.close(); };
 `;
 
@@ -116,14 +124,15 @@ function udpRealm(raw = nodeRawDatagrams()) {
       if (name === "link/udpSend") { net.udpSend(p); return new Uint8Array(0); }
       if (name === "link/udpClose") { net.udpClose(new DataView(p.buffer).getUint32(0)); return new Uint8Array(0); }
       if (name === "crypto/random") return new Uint8Array(randomBytes(new DataView(p.buffer).getUint32(0)));
+      if (name === "crypto/sha256") return new Uint8Array(sha256(p));
       throw new Error(`no host name ${name}`);
     },
   };
   vm.runInContext(UDP_SOURCE, ctx);
   driver.activate((input) => ctx.__handle(joined(input)));
   const accepted = [];
-  const open = async (offer, iceServers = []) => {
-    const n = await ctx.__open(offer, iceServers);
+  const open = async (offer, iceServers = [], sid = SID) => {
+    const n = await ctx.__open(offer, iceServers, new Uint8Array(sid));
     if (!n) return null;
     const o = { n, up: [], data: null, get closed() { return n.dead; } };
     n.start({
@@ -535,9 +544,10 @@ function quicOpen(call, id, dial, peer) {
   return call(Buffer.concat([head, peer]))[0] === 1;
 }
 
-/** One `OP_TURN` with the link's `msgs`, a `write` and one `batch`: what was accepted, the
- *  link's messages up and the datagrams to send. */
-function quicTurn(call, id, { msgs = [], write = new Uint8Array(0), batch = null } = {}) {
+/** One `OP_TURN` with `flags` and the `secrets` they name, the link's `msgs`, a `write`,
+ *  one `batch` and up to `read` bytes read: its events, what was accepted, how much was
+ *  read, the link's messages up and the datagrams to send. */
+function quicTurn(call, id, { flags = 0, secrets = [], msgs = [], write = new Uint8Array(0), batch = null, read = 0 } = {}) {
   const parts = [];
   const u32 = (n) => {
     const b = Buffer.alloc(4);
@@ -548,7 +558,9 @@ function quicTurn(call, id, { msgs = [], write = new Uint8Array(0), batch = null
   head[0] = 2;
   head.writeUInt32BE(id, 1);
   head.writeDoubleBE(performance.now(), 5);
-  parts.push(head, Uint8Array.of(msgs.length));
+  head[13] = flags;
+  head.writeUInt32BE(read, 14);
+  parts.push(head, ...secrets, Uint8Array.of(msgs.length));
   for (const m of msgs) parts.push(u32(m.length), m);
   parts.push(u32(write.length), write);
   if (batch) parts.push(u32(batch.length), batch);
@@ -557,7 +569,7 @@ function quicTurn(call, id, { msgs = [], write = new Uint8Array(0), batch = null
   for (let o = 22 + readLen; o < 22 + readLen + hsLen; o += 4 + r.readUInt32BE(o)) {
     up.push(r.subarray(o + 4, o + 4 + r.readUInt32BE(o)));
   }
-  return { accepted: r.readUInt32BE(1), up, sends: r.subarray(22 + readLen + hsLen + 4 * r[21]) };
+  return { events: r[0], accepted: r.readUInt32BE(1), read: readLen, up, sends: r.subarray(22 + readLen + hsLen + 4 * r[21]) };
 }
 
 /** Datagrams to send, `([socket u32][len u32]([host][port u16][len u16][bytes])*)*`, as the
@@ -597,6 +609,103 @@ await test("a path holds what it has written, not a whole window, so many fit in
   }
 });
 
+/** Path `id` up between its answering end on `server`, at 10.0.0.2:4000, and its dialing end
+ *  on `client`, at `from`, the link's handshake stood in for as `standIn` does. Answers the
+ *  connection ID the answering end named in its first packet. */
+function quicLink(server, client, id, from) {
+  const at = addrBytes("10.0.0.2", 4000), key = (n) => new Uint8Array(32).fill(n);
+  assert(quicOpen(server, id, false, from) && quicOpen(client, id, true, at), `path ${id} opened`);
+  // What an end's link hands down on hearing each of the three messages.
+  const answer = {
+    1: { flags: 4, secrets: [key(2), key(1)], msgs: [Uint8Array.of(2)] },
+    2: { flags: 12, secrets: [key(1), key(2), key(3), key(4)], msgs: [Uint8Array.of(3)] },
+    3: { flags: 8, secrets: [key(4), key(3)] },
+  };
+  const dialer = { call: client, me: from, next: { msgs: [new Uint8Array(1233).fill(1)] }, inbox: [] };
+  const answerer = { call: server, me: at, next: {}, inbox: [] };
+  let cid = null;
+  for (let i = 0; i < 10; i++) {
+    for (const [end, peer] of [[dialer, answerer], [answerer, dialer]]) {
+      const r = quicTurn(end.call, id, { ...end.next, batch: end.inbox.length > 0 ? Buffer.concat(end.inbox.splice(0)) : null });
+      end.next = r.up.length > 0 ? answer[r.up.at(-1)[0]] : {};
+      if (r.sends.length === 0) continue;
+      peer.inbox.push(asBatch(r.sends, end.me));
+      // The first datagram's long header: its source connection ID.
+      const d = r.sends.subarray(13 + r.sends[8]);
+      if (end === answerer && !cid) cid = d.subarray(7 + d[5], 7 + d[5] + d[6 + d[5]]);
+    }
+  }
+  return cid;
+}
+
+/** A 1-RTT packet to `cid`, numbered `pn`, carrying `len` bytes of the dialing end's stream at
+ *  `off`, sealed as `quicLink`'s dialing end seals: under its session secret, key(3). */
+function sealedStream(cid, pn, off, len) {
+  const kdf = (label) => nodeCrypto.createHmac("sha256", new Uint8Array(32).fill(3)).update(label).digest();
+  const head = Buffer.concat([Uint8Array.of(0x43), cid, Buffer.alloc(4)]), at = head.length - 4;
+  head.writeUInt32BE(pn, at);
+  // A STREAM frame with offset and length, on the dialing end's stream, 2.
+  const frame = Buffer.alloc(8 + len);
+  frame[0] = 0x0e;
+  frame[1] = 2;
+  frame.writeUInt32BE((0x80000000 | off) >>> 0, 2);
+  frame.writeUInt16BE(0x4000 | len, 6);
+  const nonce = kdf("seedkernel-quic-iv-v1").subarray(0, 12);
+  for (let i = 0; i < 4; i++) {
+    nonce[8 + i] ^= head[at + i];
+  }
+  const gcm = nodeCrypto.createCipheriv("aes-256-gcm", kdf("seedkernel-quic-key-v1"), nonce).setAAD(head);
+  const p = Buffer.concat([head, gcm.update(frame), gcm.final(), gcm.getAuthTag()]);
+  const mask = nodeCrypto.createCipheriv("aes-256-ecb", kdf("seedkernel-quic-hp-v1"), null).setAutoPadding(false).update(p.subarray(at + 4, at + 20));
+  p[0] ^= mask[0] & 0x1f;
+  for (let i = 0; i < 4; i++) {
+    p[at + i] ^= mask[1 + i];
+  }
+  return Buffer.concat([Uint8Array.of(p.length >> 8, p.length & 255), p]);
+}
+
+await test("peers that make their connections hold the module's heap lose them, and never one that holds less", async () => {
+  const call = quicModule(), peers = quicModule(), WINDOW = 4 << 20, MiB = 1 << 20;
+  const at = addrBytes("10.0.0.2", 4000), honest = addrBytes("10.0.1.1", 5000);
+  quicLink(call, peers, 1, honest);
+  // Each of the others leaves a gap at the start of its stream and sends the rest of its
+  // window, all of which the module holds until the gap is filled: twelve windows are more
+  // than its 48 MiB.
+  for (let id = 2; id <= 13; id++) {
+    const from = addrBytes(`10.0.1.${id}`, 5000), cid = quicLink(call, peers, id, from);
+    let pn = 1000;
+    for (let off = 1200; off < WINDOW;) {
+      const batch = [];
+      for (let i = 0; i < 64 && off < WINDOW; i++, off += 1200) {
+        batch.push(from, sealedStream(cid, pn++, off, Math.min(1200, WINDOW - off)));
+      }
+      quicTurn(call, id, { batch: Buffer.concat(batch) });
+    }
+  }
+  let closed = 0;
+  for (let id = 2; id <= 13; id++) {
+    if (quicTurn(call, id).events & 2) closed++;
+  }
+  assert(closed > 0, "some of them lost their connections");
+  // The honest connection, which holds less than any of them, moves a MiB each way.
+  const piece = randomBytes(128 * 1024);
+  const wrote = [0, 0];
+  let toServer = null, there = 0, back = 0;
+  for (let i = 0; i < 500 && (there < MiB || back < MiB); i++) {
+    const s = quicTurn(call, 1, { write: wrote[0] < MiB ? piece : undefined, batch: toServer, read: 1 << 18 });
+    assert(!(s.events & 2), "the honest connection is open");
+    wrote[0] += s.accepted;
+    back += s.read;
+    const c = quicTurn(peers, 1, { write: wrote[1] < MiB ? piece : undefined, batch: s.sends.length > 0 ? asBatch(s.sends, at) : null, read: 1 << 18 });
+    wrote[1] += c.accepted;
+    there += c.read;
+    toServer = c.sends.length > 0 ? asBatch(c.sends, honest) : null;
+  }
+  assert(there >= MiB && back >= MiB, `it moved ${there} bytes there and ${back} back`);
+  // And a new peer still connects.
+  assert(quicLink(call, peers, 14, addrBytes("10.0.1.14", 5000)), "a new path comes up");
+});
+
 // ── STUN ─────────────────────────────────────────────────────────────────────
 
 /** A Binding success for `req` naming `host`:`port`, as seedrelay's `--stun` writes one. */
@@ -620,7 +729,7 @@ console.log("\nUDP: finding a path (§12.7)\n");
 await test("two ends punch a path, and its stream carries bytes both ways", async () => {
   const A = udpRealm(), B = udpRealm();
   const { offer, answer, a, b } = await negotiate(A, B);
-  assert(offer.up[0][0] === RTC_TAG.OFFER && /^[0-9a-f]{16}$/.test(offer.up[0][1]), "the offer is a token");
+  assert(offer.up[0][0] === RTC_TAG.OFFER && offer.up[0][1] === "", "the offer is empty");
   assert(answer.up[0][0] === RTC_TAG.ANSWER, "the answer comes first on the answering side");
   assert(offer.up.slice(1).every(([tag, text]) => tag === RTC_TAG.CANDIDATE && /:\d+$/.test(text)),
     "then the candidates, each a host:port");
@@ -773,10 +882,52 @@ await test("a peer's candidates are probed up to a cap, so it cannot aim this no
   const sentTo = new Set();
   const A = udpRealm(rawOver(recording(sentTo)));
   const answer = await A.open(false);
-  answer.n.down(RTC_TAG.OFFER, "00".repeat(8));
+  answer.n.down(RTC_TAG.OFFER, "");
   for (let i = 1; i <= 40; i++) answer.n.down(RTC_TAG.CANDIDATE, `192.0.2.${i}:9`);
   await settle(120);
   assert(sentTo.size === 16, `probes go to 16 addresses, went to ${sentTo.size}`);
+  A.close();
+});
+
+/** A platform with one socket, at 127.0.0.1 port 1, that keeps what it sends as
+ *  `{ b, port, host }` in `sent`, and `deliver(bytes, host, port)`, as if it read them. */
+function capturing() {
+  const io = { sent: [], deliver: null };
+  io.platform = {
+    addresses: () => ["127.0.0.1"],
+    async bind() {
+      return { port: 1, socket: { send: (b, port, host) => io.sent.push({ b: Buffer.from(b), port, host }), onMessage: (cb) => { io.deliver = cb; }, close() {} } };
+    },
+  };
+  return io;
+}
+
+await test("only the peer's value draws an answer, and only its ack of the challenge sent there is the offering end's path", async () => {
+  const io = capturing();
+  const A = udpRealm(rawOver(io.platform));
+  const offer = await A.open(true);
+  offer.n.down(RTC_TAG.ANSWER, "");
+  const mine = VALUES.subarray(0, 8), theirs = VALUES.subarray(8, 16), peer = "192.0.2.1";
+  const datagram = (type, value, challenge) => Buffer.concat([Buffer.of(type), value, challenge]);
+  const asked = randomBytes(8);
+  // Its own probe, sent back to it, and a stranger's probe and ack.
+  io.deliver(datagram(0x30, mine, asked), peer, 9);
+  io.deliver(datagram(0x30, Buffer.alloc(8), asked), peer, 9);
+  io.deliver(datagram(0x31, Buffer.alloc(8), asked), peer, 9);
+  await settle(100);
+  assert(io.sent.length === 0 && offer.data === null, "none of them is answered or taken");
+  io.deliver(datagram(0x30, theirs, asked), peer, 9);
+  await until(() => io.sent.length >= 2, 2000, "an answer");
+  const challenge = io.sent[1].b.subarray(9);
+  assert(io.sent[0].b.equals(datagram(0x31, mine, asked)) && io.sent[1].b.equals(datagram(0x30, mine, challenge)) && challenge.length === 8,
+    "the peer's probe is acked with its own challenge, then probed back under one of this end's");
+  // The peer's ack, replayed from another address, and an ack there of another challenge.
+  io.deliver(datagram(0x31, theirs, challenge), "192.0.2.2", 9);
+  io.deliver(datagram(0x31, theirs, asked), peer, 9);
+  await settle(100);
+  assert(offer.data === null, "neither is a path");
+  io.deliver(datagram(0x31, theirs, challenge), peer, 9);
+  await until(() => offer.data !== null, 2000, "the path, on the peer's ack");
   A.close();
 });
 
@@ -949,12 +1100,12 @@ await test("an IPv6 address is written as RFC 5952 writes it, and read from a ca
   const sentTo = new Set();
   const A = udpRealm(rawOver(recording(sentTo)));
   const good = await A.open(false);
-  good.n.down(RTC_TAG.OFFER, "00".repeat(8));
+  good.n.down(RTC_TAG.OFFER, "");
   good.n.down(RTC_TAG.CANDIDATE, "[2001:db8::7]:9");
   for (const bad of ["[2001:db8::7]", "2001:db8::7:9", "[2001:DB8::7]:9", "[fe80::1%eth0]:9", "[1:2:3:4:5:6:7:8:9]:9",
     "[::ffff:1.2.3.4]:9", "[1::2::3]:9", "[12345::]:9", "[::1]:0", "[::1]:65536"]) {
     const refused = await A.open(false);
-    refused.n.down(RTC_TAG.OFFER, "00".repeat(8));
+    refused.n.down(RTC_TAG.OFFER, "");
     refused.n.down(RTC_TAG.CANDIDATE, bad);
     assert(refused.closed, `${bad} is refused`);
   }
@@ -1233,6 +1384,94 @@ await test("a gated listener answers only a dialer that holds its contact secret
   await friend.addr(B.peerId, `quic://127.0.0.1:${port}`, secret);
   const resp = await friend.request(B.peerId, PROTO, Uint8Array.of(4));
   assert(resp.length === 1 && resp[0] === 4, "one with it is answered");
+});
+
+/** A stranger with a socket of its own that answers listener `port`'s Retry with a msg1
+ *  that opens under nothing, then waits, as QUIC path `id` of module `call`: its socket,
+ *  and `closed()`, whether what it has heard since closed its connection. */
+async function stranger(call, id, port) {
+  const socket = createSocket("udp4");
+  await new Promise((r) => socket.bind(0, "127.0.0.1", r));
+  const out = (sends) => forEachDatagram(sends, (_id, _host, _port, bytes) => socket.send(bytes, port, "127.0.0.1"));
+  const retry = new Promise((r) => socket.once("message", r));
+  assert(quicOpen(call, id, true, addrBytes("127.0.0.1", port)), `stranger ${id} opened`);
+  out(quicTurn(call, id, { msgs: [new Uint8Array(1233)] }).sends);
+  out(quicTurn(call, id, { batch: batchOf("127.0.0.1", port, await retry) }).sends);
+  const heard = [];
+  socket.on("message", (m) => heard.push(batchOf("127.0.0.1", port, m)));
+  return { socket, closed: () => heard.length > 0 && (quicTurn(call, id, { batch: Buffer.concat(heard.splice(0)) }).events & 2) !== 0 };
+}
+
+await test("strangers holding every half-open connection cannot keep out a dialer that has the secret", async (keep) => {
+  // Each stranger answers the listener's Retry, so its address is real, then sends a msg1
+  // that opens under nothing and waits. The per-source cap and the stranger deadline are
+  // raised here, as 64 sources and slow ones would have them.
+  const { node: B, port } = await quicListener({
+    contactSecret: "key", transportHalfOpen: { perSource: 1000 }, transportConfig: { unverifiedTimeoutMs: 60_000 },
+  });
+  keep(B);
+  const call = quicModule(), strangers = [];
+  try {
+    for (let id = 1; id <= 64; id++) strangers.push(await stranger(call, id, port));
+    await settle(500);
+    const secret = await transportOp(B, new OpArgs("contact"));
+    const friend = keep(await makeTransportHost({ datagrams: nodeRawDatagrams() }));
+    await friend.addr(B.peerId, `quic://127.0.0.1:${port}`, secret);
+    const resp = await friend.request(B.peerId, PROTO, Uint8Array.of(5), 5000).catch(() => null);
+    assert(resp !== null && resp[0] === 5, "the dialer with the secret is answered, the oldest stranger evicted");
+  } finally {
+    for (const s of strangers) s.socket.close();
+  }
+});
+
+await test("strangers arriving after a dialer whose msg1 opened do not evict it", async (keep) => {
+  // The dialer hears the listener's Retry and then nothing, until every stranger is in:
+  // its msg1 opened, under the secret, and its link waits for msg3.
+  const { node: B, port } = await quicListener({
+    contactSecret: "key", transportHalfOpen: { perSource: 1000 },
+    transportConfig: { unverifiedTimeoutMs: 60_000, handshakeTimeoutMs: 60_000 },
+  });
+  keep(B);
+  const raw = nodeRawDatagrams();
+  let deaf = true;
+  const datagrams = {
+    ...raw,
+    bind(deliver, ...rest) {
+      let heard = 0;
+      return raw.bind((batch) => { if (heard++ === 0 || !deaf) deliver(batch); }, ...rest);
+    },
+  };
+  const secret = await transportOp(B, new OpArgs("contact"));
+  const friend = keep(await makeTransportHost({ datagrams, transportConfig: { handshakeTimeoutMs: 60_000 } }));
+  await friend.addr(B.peerId, `quic://127.0.0.1:${port}`, secret);
+  const resp = friend.request(B.peerId, PROTO, Uint8Array.of(6), 20_000).catch(() => null);
+  await settle(300);
+  const call = quicModule(), strangers = [];
+  try {
+    for (let id = 1; id <= 65; id++) strangers.push(await stranger(call, id, port));
+    await settle(200);
+    assert(strangers[0].closed(), "the oldest stranger was evicted");
+    deaf = false;
+    const r = await resp;
+    assert(r !== null && r[0] === 6, "the dialer whose msg1 opened is answered once it hears again");
+  } finally {
+    for (const s of strangers) s.socket.close();
+  }
+});
+
+await test("a stranger the per-source cap refuses evicts no one", async (keep) => {
+  const { node: B, port } = await quicListener({
+    transportHalfOpen: { perSource: 64 }, transportConfig: { unverifiedTimeoutMs: 60_000 },
+  });
+  keep(B);
+  const call = quicModule(), strangers = [];
+  try {
+    for (let id = 1; id <= 65; id++) strangers.push(await stranger(call, id, port));
+    await settle(300);
+    assert(!strangers.some((s) => s.closed()), "every stranger the cap let in still waits");
+  } finally {
+    for (const s of strangers) s.socket.close();
+  }
 });
 
 await test("a udp listener binds every address, and one whose port is taken fails the node's start", async () => {
