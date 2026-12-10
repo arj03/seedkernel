@@ -21,14 +21,16 @@ import (
 const testCloseGrace = time.Second
 
 func newTestInboundChannel(conn net.Conn, onMsg func([]byte), onClose func()) *sockChannel {
-	return newInboundChannel(conn, func(b []byte) {
+	return newInboundChannel(conn, func(b []byte, copied chan<- struct{}) {
 		onMsg(append([]byte(nil), b...))
+		give(copied)
 	}, onClose, testCloseGrace)
 }
 
 func newTestDialChannel(addr string, onMsg func([]byte), onClose func()) *sockChannel {
-	return newDialChannel("tcp", addr, 0, func(b []byte) {
+	return newDialChannel("tcp", addr, 0, func(b []byte, copied chan<- struct{}) {
 		onMsg(append([]byte(nil), b...))
+		give(copied)
 	}, onClose, testCloseGrace)
 }
 
@@ -120,6 +122,53 @@ func TestSockChannelReadBackpressure(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.close(false)
+}
+
+// The realm may resume a socket while its last read is still queued for the loop: a link's
+// pause(false) does. That read is the reader's buffer until the loop copies it, so the read
+// the resume lets through must not land in it.
+func TestResumeBeforeQueuedReadIsCopied(t *testing.T) {
+	bootRealm(t)
+	port := evalString(t, `globalThis.__reads = []; globalThis.__sock = 0;
+		__net.install(60000, 1000, {
+			deliver: (id, b) => { __reads.push(String.fromCharCode(...new Uint8Array(b))); },
+			closed: () => {},
+			accept: (port, id) => { __sock = id; },
+		});
+		String(__net.listen("127.0.0.1", 0))`)
+	peer, err := net.Dial("tcp", "127.0.0.1:"+port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	if _, err := peer.Write([]byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	// The accept starts the reader, which reads "first" and queues its delivery.
+	(<-el.tasks)()
+	for i := 0; len(el.tasks) == 0; i++ {
+		if i == 500 {
+			t.Fatal("the first read was never queued")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	evalString(t, `__net.resume(__sock), ''`)
+	if _, err := peer.Write([]byte("second")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond) // room for the read the resume lets through
+	deadline := time.After(5 * time.Second)
+	for evalString(t, `String(__reads.length)`) != "2" {
+		select {
+		case task := <-el.tasks:
+			task()
+		case <-deadline:
+			t.Fatalf("reads %s, want two", evalString(t, `JSON.stringify(__reads)`))
+		}
+	}
+	if got := evalString(t, `JSON.stringify(__reads)`); got != `["first","second"]` {
+		t.Fatalf("reads %s, want first then second", got)
+	}
 }
 
 // TestSockChannelCloseFlushesQueuedSends checks the local close contract: queued sends

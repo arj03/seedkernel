@@ -2,9 +2,9 @@
 // el.post, and the loop delivers it through the deliver/closed/accept dispatchers
 // host/platform.ts hands over at install.
 //
-// A socket has at most one read on its way to the realm (sockChannel.readGate), held in
-// the reader's own buffer until the loop copies it in, so what waits here is bounded by
-// the sockets and costs nothing they do not already hold. The driver-wide inbound budget
+// A socket has at most one read on its way to the realm (sockChannel.copied), held in the
+// reader's own buffer until the loop copies it in, so what waits here is bounded by the
+// sockets and costs nothing they do not already hold. The driver-wide inbound budget
 // is the transport host's, as on Node.
 package main
 
@@ -249,19 +249,21 @@ func (n *netHost) close() {
 }
 
 // onMsg/onClose run on a reader goroutine and hand the work to the loop goroutine.
-func (n *netHost) onMsg(id int64) func([]byte) {
+func (n *netHost) onMsg(id int64) func([]byte, chan<- struct{}) {
 	// The delivery task is made once per channel, not per read, so a read posts without
-	// allocating. pending is the read it delivers: the reader's buffer, borrowed. The spent
-	// read token keeps the next read from overwriting it, or pending, before the task has
-	// copied it; the channel handoffs (post, then the token's return) order the two.
+	// allocating. pending is the read it delivers: the reader's buffer, lent until the task
+	// has copied it and given copied back. The handoffs (post, then copied) order the reader's
+	// writes to both against the task's.
 	var pending []byte
+	var copied chan<- struct{}
 	deliver := func() {
-		b := pending
+		ab := n.qc.NewArrayBuffer(pending)
 		pending = nil
-		n.invoke(n.fnDeliver, n.qc.NewInt64(id), n.qc.NewArrayBuffer(b))
+		give(copied)
+		n.invoke(n.fnDeliver, n.qc.NewInt64(id), ab)
 	}
-	return func(b []byte) {
-		pending = b
+	return func(b []byte, done chan<- struct{}) {
+		pending, copied = b, done
 		n.el.post(deliver)
 	}
 }

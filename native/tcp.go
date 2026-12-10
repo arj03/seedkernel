@@ -13,11 +13,12 @@ import (
 // ───────────────────────── RawLink: a byte duplex ──────────────────────────────
 
 // sockChannel is a RawLink (services/socket-seam.ts): each delivery is an arbitrary slice
-// of the stream, borrowed only for the onMsg call. It owns one socket, a reader and a
-// writer goroutine. send only queues, so a peer that stops draining never blocks the loop
-// goroutine; the FIFO also buffers pre-connect sends.
+// of the stream, the reader's buffer, lent to onMsg until it gives a token on the channel
+// it is handed with it (copied). It owns one socket, a reader and a writer goroutine. send
+// only queues, so a peer that stops draining never blocks the loop goroutine; the FIFO also
+// buffers pre-connect sends.
 type sockChannel struct {
-	onMsg   func([]byte)
+	onMsg   func([]byte, chan<- struct{})
 	onClose func()
 
 	mu         sync.Mutex
@@ -30,18 +31,23 @@ type sockChannel struct {
 
 	wake     chan struct{} // cap 1: nudges the writer; coalesces bursts
 	readGate chan struct{} // one token permits one socket read
+	// A token once the last read is out of the buffer the next one fills. The read token
+	// cannot stand in for it: the realm may resume a socket while its last read is still
+	// on its way to the realm.
+	copied chan struct{}
 }
 
-func newSockChannel(onMsg func([]byte), onClose func(), closeGrace time.Duration) *sockChannel {
+func newSockChannel(onMsg func([]byte, chan<- struct{}), onClose func(), closeGrace time.Duration) *sockChannel {
 	c := &sockChannel{onMsg: onMsg, onClose: onClose, closeGrace: closeGrace,
-		wake: make(chan struct{}, 1), readGate: make(chan struct{}, 1)}
+		wake: make(chan struct{}, 1), readGate: make(chan struct{}, 1), copied: make(chan struct{}, 1)}
 	c.readGate <- struct{}{} // the first read may start immediately
+	c.copied <- struct{}{}
 	return c
 }
 
 // newDialChannel returns a channel that connects in the background; sends queue until then.
 // network is "tcp", or "unix" for a local socket.
-func newDialChannel(network, addr string, keepAlive time.Duration, onMsg func([]byte), onClose func(), closeGrace time.Duration) *sockChannel {
+func newDialChannel(network, addr string, keepAlive time.Duration, onMsg func([]byte, chan<- struct{}), onClose func(), closeGrace time.Duration) *sockChannel {
 	c := newSockChannel(onMsg, onClose, closeGrace)
 	ctx, cancel := context.WithCancel(context.Background())
 	c.cancelDial = cancel
@@ -71,7 +77,7 @@ func newDialChannel(network, addr string, keepAlive time.Duration, onMsg func([]
 
 // newInboundChannel wraps an accepted socket; the caller starts readLoop once the JS
 // channel is registered.
-func newInboundChannel(conn net.Conn, onMsg func([]byte), onClose func(), closeGrace time.Duration) *sockChannel {
+func newInboundChannel(conn net.Conn, onMsg func([]byte, chan<- struct{}), onClose func(), closeGrace time.Duration) *sockChannel {
 	c := newSockChannel(onMsg, onClose, closeGrace)
 	c.conn = conn
 	go c.writeLoop()
@@ -102,9 +108,11 @@ func (c *sockChannel) buffered() int {
 	return c.queued
 }
 
-// waitReadable parks for the read token and reports whether the channel is still alive.
+// waitReadable parks for the read token and the buffer, and reports whether the channel is
+// still alive.
 func (c *sockChannel) waitReadable() bool {
 	<-c.readGate
+	<-c.copied
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return !c.dead
@@ -112,17 +120,15 @@ func (c *sockChannel) waitReadable() bool {
 
 // resume returns the read token, once a delivery's realm turn has settled; until then
 // excess bytes stay in the socket's receive window.
-func (c *sockChannel) resume() {
-	select {
-	case c.readGate <- struct{}{}:
-	default:
-	}
-}
+func (c *sockChannel) resume() { give(c.readGate) }
 
 // signal nudges the writer without blocking; a spurious wake is harmless.
-func (c *sockChannel) signal() {
+func (c *sockChannel) signal() { give(c.wake) }
+
+// give puts a token in ch unless one is already there.
+func give(ch chan<- struct{}) {
 	select {
-	case c.wake <- struct{}{}:
+	case ch <- struct{}{}:
 	default:
 	}
 }
@@ -187,6 +193,7 @@ func (c *sockChannel) terminate(flush, notify bool) {
 	}
 	c.signal()
 	c.resume()
+	give(c.copied)
 	if notify {
 		c.onClose()
 	}
@@ -230,15 +237,16 @@ func (c *sockChannel) readLoop() {
 		}
 		n, err := conn.Read(chunk)
 		if n > 0 {
-			c.onMsg(chunk[:n])
+			c.onMsg(chunk[:n], c.copied)
 			if n == len(chunk) && n < readMax {
 				chunk = make([]byte, 2*n)
 			} else if n < len(chunk)/4 && len(chunk) > readMin {
 				chunk = make([]byte, len(chunk)/2)
 			}
 		} else if err == nil {
-			// No delivery, so no realm turn returns the token.
+			// No delivery, so no realm turn returns the token, and nothing holds the buffer.
 			c.resume()
+			give(c.copied)
 		}
 		if err != nil {
 			c.fail()
