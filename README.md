@@ -155,8 +155,8 @@ Each [release](https://github.com/arj03/seedkernel/releases/latest) carries the 
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS
-chmod +x seedkernel-v0.2.2-linux-amd64
-./seedkernel-v0.2.2-linux-amd64 --policy ./allowed-keys.json --bundle ./app.skb
+chmod +x seedkernel-v0.2.3-linux-amd64
+./seedkernel-v0.2.3-linux-amd64 --policy ./allowed-keys.json --bundle ./app.skb
 ```
 
 The binary is the native target only. Apps are signed bundles it runs unchanged: [seedstore](https://github.com/arj03/seedstore)'s `seedstore.skb` with `--bundle`, [seedrelay](https://github.com/arj03/seedrelay)'s `relay.skb` as the transport with `--transport`. For the browser, use the release's `host-web.skb`: it is signed by the seedkernel host author above, so pages that vendor it run the published host. Build your own from a checkout ([below](#build-this-repo)) only when developing locally or running under your own host author, since a checkout signs `build/host-web.skb` with its own key. [seedshell](https://github.com/arj03/seedshell) and the other repos depend on `seedkernel-wasm` from such a checkout.
