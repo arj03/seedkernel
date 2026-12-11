@@ -35,6 +35,7 @@ type engineInstance struct {
 	rt      wazero.Runtime
 	mod     api.Module
 	mem     api.Memory
+	release func()          // unmaps mem (qjs.ReservedMemory)
 	imports []qjs.Value     // retained import handlers, freed on dispose
 	exports []*engineExport // by export handle (engineExport)
 }
@@ -167,6 +168,8 @@ func newEngineInstance(qc *qjs.Context, bytes []byte, importObject qjs.Value, bo
 		cfg = cfg.WithCloseOnContextDone(true)
 	}
 	e.rt = wazero.NewRuntimeWithConfig(ctx, cfg.WithCompilationCache(qjs.SharedCache()))
+	memCtx, release := qjs.ReservedMemory(ctx)
+	e.release = release
 	defer func() {
 		if err != nil {
 			e.close()
@@ -239,9 +242,9 @@ func newEngineInstance(qc *qjs.Context, bytes []byte, importObject qjs.Value, bo
 		mcfg = mcfg.WithStartFunctions("_initialize")
 	}
 	// Instantiation runs the start section, so a bounded instance binds under its deadline.
-	instCtx, cancel := ctx, func() {}
+	instCtx, cancel := memCtx, func() {}
 	if bind >= 0 {
-		instCtx, cancel = context.WithTimeout(ctx, bind)
+		instCtx, cancel = context.WithTimeout(memCtx, bind)
 	}
 	e.mod, err = e.rt.InstantiateModule(instCtx, code, mcfg)
 	cancel()
@@ -355,6 +358,7 @@ func (e *engineInstance) close() {
 		_ = e.rt.Close(ctx)
 		e.rt = nil
 	}
+	e.release()
 	e.mod = nil
 }
 

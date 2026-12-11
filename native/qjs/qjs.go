@@ -31,6 +31,7 @@ type Runtime struct {
 	wrt     wazero.Runtime
 	mod     api.Module
 	mem     api.Memory
+	release func() // unmaps mem (ReservedMemory)
 	ctxt    *Context
 	funcs   []goFunc           // exposed Go funcs, indexed by callback id; see Function
 	fnPools map[string]*fnPool // per-name free list of resolved exports; see call
@@ -116,7 +117,8 @@ func New(wasm []byte, opts ...Option) (rt *Runtime, err error) {
 		o(&cfg)
 	}
 	ctx := context.Background()
-	rt = &Runtime{ctx: ctx, fnPools: map[string]*fnPool{}}
+	memCtx, release := ReservedMemory(ctx)
+	rt = &Runtime{ctx: ctx, release: release, fnPools: map[string]*fnPool{}}
 
 	// On failure, close the wazero runtime and its compiled code.
 	defer func() {
@@ -127,6 +129,7 @@ func New(wasm []byte, opts ...Option) (rt *Runtime, err error) {
 			if rt != nil && rt.wrt != nil {
 				rt.wrt.Close(ctx)
 			}
+			release()
 			rt = nil
 		}
 	}()
@@ -159,7 +162,7 @@ func New(wasm []byte, opts ...Option) (rt *Runtime, err error) {
 	}
 
 	// A reactor: _initialize sets wasi-libc up once, before any other export runs.
-	rt.mod, err = rt.wrt.InstantiateModule(ctx, code, wazero.
+	rt.mod, err = rt.wrt.InstantiateModule(memCtx, code, wazero.
 		NewModuleConfig().
 		WithStartFunctions("_initialize"))
 	if err != nil {
@@ -328,6 +331,7 @@ func (r *Runtime) Close() {
 		r.wrt.Close(r.ctx)
 		r.wrt = nil
 	}
+	r.release()
 }
 
 // ── low-level engine plumbing ─────────────────────────────────────────────────

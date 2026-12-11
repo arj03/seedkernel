@@ -4,7 +4,7 @@ go 1.25.0
 
 require github.com/tetratelabs/wazero v1.12.0
 
-require golang.org/x/sys v0.46.0 // indirect
+require golang.org/x/sys v0.46.0
 
 // The wazero fork carrying the inline termination check for the §4.3 module-call bound. It
 // tests the module's Closed word inline on every back-edge and on entry to every function

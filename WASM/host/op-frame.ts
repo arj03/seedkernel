@@ -27,8 +27,8 @@ export function callerOf(arg: Uint8Array): {
 export function readOp(body: Uint8Array): { op: string; args: Uint8Array } {
   const n = body.length > 0 ? body[0] : -1;
   if (n < 0 || body.length < 1 + n) throw new Error("op-frame: malformed op envelope");
-  let op = "";
-  for (let i = 0; i < n; i++) op += String.fromCharCode(body[1 + i]);
+  // One call: a concatenation per byte costs several times more on QuickJS.
+  const op = String.fromCharCode.apply(null, body.subarray(1, 1 + n) as unknown as number[]);
   return { op, args: body.subarray(1 + n) };
 }
 
@@ -131,8 +131,5 @@ export function sendProtocol(body: Uint8Array): string | null {
     return at + 4 + readU32BE(args, at);
   };
   const at = blobEnd(1);                          // [noReply u8][to]
-  const end = blobEnd(at);
-  let proto = "";
-  for (let i = at + 4; i < end; i++) proto += String.fromCharCode(args[i]);
-  return proto;
+  return String.fromCharCode.apply(null, args.subarray(at + 4, blobEnd(at)) as unknown as number[]);
 }

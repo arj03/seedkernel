@@ -8,7 +8,7 @@
 //   answer    [status u8][len u32][bytes]   status 0: the app's answer; 1: an error, as text
 //
 // One request per connection.
-import { errMessage, enc, dec, readU32BE, writeU32BE, u8 } from "./util.js";
+import { errMessage, enc, dec, readU32BE, writeU32BE, u8, Fifo } from "./util.js";
 import type { LocalChannels, RawLink } from "../services/socket-seam.js";
 import type { AppHandle } from "./shell-core.js";
 
@@ -24,8 +24,10 @@ export function controlPathFor(dir: string): string {
 
 /** Bytes from a stream link, read as they are needed. */
 function reader(link: RawLink) {
-  const chunks: Uint8Array[] = [];
-  let have = 0, want = 0, closed = false;
+  // A queue, since a whole-file request is thousands of reads; `taken` bytes of the front
+  // one are already out.
+  const chunks = new Fifo<Uint8Array>();
+  let have = 0, want = 0, taken = 0, closed = false;
   let wake: (() => void) | null = null;
   link.onData((b) => {
     chunks.push(u8(b));
@@ -45,10 +47,14 @@ function reader(link: RawLink) {
       if (have < n) return null;
       const out = new Uint8Array(n);
       for (let at = 0; at < n;) {
-        const c = chunks[0], k = Math.min(c.length, n - at);
-        out.set(c.subarray(0, k), at);
+        const c = chunks.peek()!, k = Math.min(c.length - taken, n - at);
+        out.set(c.subarray(taken, taken + k), at);
         at += k;
-        if (k === c.length) chunks.shift(); else chunks[0] = c.subarray(k);
+        taken += k;
+        if (taken === c.length) {
+          chunks.shift();
+          taken = 0;
+        }
       }
       have -= n;
       return out;

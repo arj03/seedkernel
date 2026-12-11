@@ -66,6 +66,9 @@ func (c *aesKeys) gcm(key []byte) cipher.AEAD {
 // installSymmetric puts the bridge's symmetric primitives on `b`.
 func installSymmetric(qc *qjs.Context, b qjs.Value) {
 	keys := &aesKeys{}
+	// One output buffer for every call, since the answer is a copy of it: a fresh one per
+	// record was zeroed, faulted in and collected each time.
+	var out []byte
 	// Key, nonce and associated data copied out first; the message borrowed last.
 	args := func(args []qjs.Value) (key, nonce, ad, msg []byte, err error) {
 		if key, err = args[0].Bytes(); err != nil {
@@ -85,18 +88,18 @@ func installSymmetric(qc *qjs.Context, b qjs.Value) {
 		if err != nil {
 			return qjs.Value{}, err
 		}
-		return qc.NewArrayBuffer(keys.gcm(key).Seal(nil, nonce, pt, ad)), nil
+		out = keys.gcm(key).Seal(out[:0], nonce, pt, ad)
+		return qc.NewArrayBuffer(out), nil
 	}))
 	b.SetPropertyStr("aesGcmOpen", qc.Function(func(qc *qjs.Context, a []qjs.Value) (qjs.Value, error) {
 		key, nonce, ad, ct, err := args(a)
 		if err != nil {
 			return qjs.Value{}, err
 		}
-		pt, err := keys.gcm(key).Open(nil, nonce, ct, ad)
-		if err != nil {
+		if out, err = keys.gcm(key).Open(out[:0], nonce, ct, ad); err != nil {
 			return qc.NewNull(), nil
 		}
-		return qc.NewArrayBuffer(pt), nil
+		return qc.NewArrayBuffer(out), nil
 	}))
 	b.SetPropertyStr("sha256", qc.Function(func(qc *qjs.Context, a []qjs.Value) (qjs.Value, error) {
 		msg, err := a[0].View()

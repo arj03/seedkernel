@@ -240,6 +240,11 @@ const udpPairHarness = `
 	})();
 `
 
+// udpBenchProto is the UDP pair's app label and protocol. Not `benchProto`: the TCP bench
+// installs that label under an author of its own in the same data directory, which keeps a
+// label's owner, so whichever harness ran second would be refused.
+const udpBenchProto = "udpbench"
+
 // setupUdpPair evaluates the harness once per realm and waits for the pair to be direct.
 func setupUdpPair(tb testing.TB) {
 	tb.Helper()
@@ -251,12 +256,12 @@ func setupUdpPair(tb testing.TB) {
 		return
 	}
 	author := testAuthor(tb)
-	blob := signedBundleBytes(tb, author, benchProto, 1, netBenchGuestSource, []string{"_net"})
+	blob := signedBundleBytes(tb, author, udpBenchProto, 1, netBenchGuestSource, []string{"_net"})
 	mlkem, err := os.ReadFile(filepath.Join("..", "WASM", "browser", "mlkem768.wasm"))
 	if err != nil {
 		tb.Fatal("mlkem768.wasm:", err)
 	}
-	src := fmt.Sprintf(udpPairHarness, hex.EncodeToString(mlkem), hex.EncodeToString(blob), hex.EncodeToString(author.id()), benchProto)
+	src := fmt.Sprintf(udpPairHarness, hex.EncodeToString(mlkem), hex.EncodeToString(blob), hex.EncodeToString(author.id()), udpBenchProto)
 	if _, err := qc.Eval("udp-pair-harness.js", src); err != nil {
 		tb.Fatal("harness:", err)
 	}
