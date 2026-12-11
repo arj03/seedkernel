@@ -70,6 +70,11 @@ const DOMAIN_CHANNEL = utf8Encode("seedkernel-channel-id-v1\0");
 // This suite's policy constants; the host never reads them.
 const REJECT_AFTER_EPOCHS = 1 << 16; // ratchets per direction before the link retires
 const MAX_QUEUE_BYTES = 1024 * 1024; // pre-auth send buffer byte budget (drop-oldest)
+// The keepalive records, never handed up: an ask, which the peer answers. An accept asks
+// once authenticated, so each end learns its peer answers; from then on either end asks
+// when its line goes idle (`Link.lookAtLine`). Not traffic to the idle clock.
+const ASK = Uint8Array.of(0xff), ANSWER = Uint8Array.of(0xfe);
+const isKeepalive = (f) => f.length === 1 && (f[0] === ASK[0] || f[0] === ANSWER[0]);
 
 // ── the seam helpers ──────────────────────────────────────────────────────────
 //
@@ -213,10 +218,22 @@ function netLinkSend(linkId, bytes, tail) {
   return host.call(N_LINK_SEND, tail ? [id, bytes, tail] : [id, bytes]);
 }
 /** A host link as the channel a `Link` writes to: `send(bytes, tail)` writes `bytes` and
- *  then `tail`, if given, resolving once they are taken, and `close(graceful)` ends it. A
+ *  then `tail`, if given, resolving once they are taken, `backlog()` answers what is still
+ *  `held` for the wire and how much written has `left` it, and `close(graceful)` ends it. A
  *  link this realm runs itself (quic.js) is a channel of its own. */
 function hostChannel(linkId) {
-  return { send: (bytes, tail) => netLinkSend(linkId, bytes, tail), close: (graceful) => netLinkClose(linkId, graceful) };
+  let wrote = 0;
+  return {
+    send: (bytes, tail) => {
+      wrote += bytes.length + (tail ? tail.length : 0);
+      return netLinkSend(linkId, bytes, tail);
+    },
+    backlog: async () => {
+      const w = wrote, held = readU32BE(await netLinkSend(linkId, EMPTY), 0);
+      return { held, left: w - held };
+    },
+    close: (graceful) => netLinkClose(linkId, graceful),
+  };
 }
 /** Never throws out of a teardown: a close the host-call budget refuses is asked again
  *  (`callRetried`, core.js). */
@@ -311,6 +328,9 @@ class Link {
     this.slot = null;
     this.due = Infinity;      // when the handshake deadline or the idle window ends
     this.lastSeen = 0;        // when anything last crossed, for the idle window
+    this.heardAt = 0;         // when the peer last showed it is there (`lookAtLine`)
+    this.keepsAlive = false;  // the peer answers keepalives
+    this.lastLook = null;     // the channel's backlog as `lookAtLine` last saw it
     this.sendKey = null;
     this.recvKey = null;
     // A channel that carries the handshake in its own (quic.js) seals every packet under the
@@ -406,7 +426,7 @@ class Link {
   /** The post-auth idle clock: `idleMs` since anything last crossed. Traffic only moves
    *  `lastSeen`; the deadline is re-read on a wake. */
   armIdle() {
-    this.lastSeen = now();
+    this.lastSeen = this.heardAt = now();
     this.due = this.idleMs > 0 ? dueIn(this.idleMs) : Infinity;
   }
 
@@ -419,14 +439,39 @@ class Link {
     if (!this.authed) {
       this.timedOut = true;
       this.abort();
-    } else if (this.idleMs <= 0) {
-      this.due = Infinity;
-    } else if (t - this.lastSeen < this.idleMs) {
-      this.due = this.lastSeen + this.idleMs;
-    } else {
+    } else if (this.idleMs > 0 && t - this.lastSeen >= this.idleMs) {
       this.close();
+    } else {
+      let look = Infinity;
+      if (this.keepsAlive) {
+        const quiet = t - this.heardAt >= linkKeepaliveMs;
+        if (quiet) void this.lookAtLine();
+        look = (quiet ? t : this.heardAt) + linkKeepaliveMs;
+      }
+      this.due = Math.min(this.idleMs > 0 ? this.lastSeen + this.idleMs : Infinity, look);
     }
     return this.due;
+  }
+
+  /** The keepalive, once `linkKeepaliveMs` has passed without hearing from the peer. A
+   *  backlog that drained since the last look is the peer taking bytes, as good as hearing
+   *  from it. An empty one, or one the host would not report, is an idle line, which asks;
+   *  one still waiting for the wire asks nothing, since the ask would wait behind it. Twice
+   *  `linkKeepaliveMs` without either drops the link. */
+  async lookAtLine() {
+    let line = null;
+    try { line = await this.channel.backlog(); } catch { /* no news */ }
+    if (this.closed) return;
+    const last = this.lastLook;
+    this.lastLook = line;
+    if (line && last && last.held > 0 && line.left > last.left) {
+      this.heardAt = now();
+    } else if (now() - this.heardAt >= 2 * linkKeepaliveMs) {
+      this.timedOut = true;
+      this.abort();
+    } else if (!line || line.held === 0) {
+      this.send(ASK);
+    }
   }
 
   /** Traffic in either direction: resets the idle clock and the limiter's eviction order. */
@@ -451,7 +496,7 @@ class Link {
         this.abort();
         return;
       }
-      this.markTraffic();
+      if (!isKeepalive(frame)) this.markTraffic();
       this.outboundQueuedSlices++;
       this.outboundQueuedBytes += frame.length;
       return this.enqueue(this.sendRecord, frame);
@@ -524,7 +569,8 @@ class Link {
    *  any other local cause (eviction, a local crypto failure).
    *
    *  After: `clean` is the peer's end-of-stream record; `aborted` a teardown the peer
-   *  provoked; `local` a local shutdown; `truncated` a stream that just stopped. */
+   *  provoked; `timeout` a peer the keepalive no longer hears; `local` a local shutdown;
+   *  `truncated` a stream that just stopped. */
   get closeReason() {
     if (!this.closed) return REASON_NONE;
     if (!this.authed) {
@@ -535,6 +581,7 @@ class Link {
     }
     if (this.peerSaidGoodbye) return REASON_CLEAN;
     if (this.aborted) return REASON_ABORTED;
+    if (this.timedOut) return REASON_TIMEOUT;
     if (this.closedLocally) return REASON_LOCAL;
     return REASON_TRUNCATED;
   }
@@ -657,6 +704,7 @@ class Link {
       this.outboundQueuedBytes += frame.length;
       await this.sendRecord(frame);
     }
+    if (!this.weDialed) this.send(ASK);
   }
 
   // ── the concealed-identity handshake (suite 0x04, §12.6) ────────────────────
@@ -899,6 +947,15 @@ class Link {
 
   /** A record's plaintext. */
   received(pt) {
+    this.heardAt = now();
+    if (isKeepalive(pt)) {
+      if (pt[0] === ASK[0]) this.send(ANSWER);
+      if (!this.keepsAlive && linkKeepaliveMs > 0) {
+        this.keepsAlive = true;
+        this.due = Math.min(this.due, dueIn(linkKeepaliveMs));
+      }
+      return;
+    }
     this.markTraffic();
     // The reserved empty record: an authenticated end-of-stream.
     if (pt.length === 0) { this.peerSaidGoodbye = true; this.close(); return; }

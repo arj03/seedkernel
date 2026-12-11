@@ -811,7 +811,8 @@ static void config(path *p, ngtcp2_callbacks *cb, ngtcp2_settings *st, ngtcp2_tr
   tp->initial_max_streams_uni = 1;
   tp->initial_max_stream_data_uni = WINDOW;
   tp->initial_max_data = WINDOW;
-  // Something every 5 s keeps the path's NAT mappings open, and 30 s of silence ends it.
+  // 30 s of silence ends the connection. The link's keepalive (ake.js `lookAtLine`) asks
+  // well inside that on an idle path, which also keeps its NAT mappings open.
   tp->max_idle_timeout = 30 * NGTCP2_SECONDS;
   // Every QUIC packet has the fixed bit, which is how udp.js tells them from its probes.
   tp->grease_quic_bit = 0;
@@ -917,7 +918,6 @@ static int op_open(reader *r) {
     }
     // A listener's Retry is checked under it; it goes with the connection (`delete_aead_cb`).
     ngtcp2_conn_set_retry_aead(p->conn, &(ngtcp2_crypto_aead){NULL, 16}, &(ngtcp2_crypto_aead_ctx){rk});
-    ngtcp2_conn_set_keep_alive_timeout(p->conn, 5 * NGTCP2_SECONDS);
   }
   answer[0] = 1;
   return 1;
@@ -954,7 +954,6 @@ static int accept_from(path *p, const ngtcp2_sockaddr_union *from, const uint8_t
     p->conn = NULL;
     return -1;
   }
-  ngtcp2_conn_set_keep_alive_timeout(p->conn, 5 * NGTCP2_SECONDS);
   p->cids_dirty = 1;
   return 0;
 }

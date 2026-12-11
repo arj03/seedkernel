@@ -28,7 +28,7 @@ func newTestInboundChannel(conn net.Conn, onMsg func([]byte), onClose func()) *s
 }
 
 func newTestDialChannel(addr string, onMsg func([]byte), onClose func()) *sockChannel {
-	return newDialChannel("tcp", addr, 0, func(b []byte, copied chan<- struct{}) {
+	return newDialChannel("tcp", addr, func(b []byte, copied chan<- struct{}) {
 		onMsg(append([]byte(nil), b...))
 		give(copied)
 	}, onClose, testCloseGrace)
@@ -130,7 +130,7 @@ func TestSockChannelReadBackpressure(t *testing.T) {
 func TestResumeBeforeQueuedReadIsCopied(t *testing.T) {
 	bootRealm(t)
 	port := evalString(t, `globalThis.__reads = []; globalThis.__sock = 0;
-		__net.install(60000, 1000, {
+		__net.install(1000, {
 			deliver: (id, b) => { __reads.push(String.fromCharCode(...new Uint8Array(b))); },
 			closed: () => {},
 			accept: (port, id) => { __sock = id; },

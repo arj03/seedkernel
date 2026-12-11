@@ -84,10 +84,12 @@ export function relayUrl(authority = "relay", secret = null) {
 }
 
 export class FakeRelay {
-  /** `authority` is the host[:port] the relay's URLs name. With a `secret` (32 bytes) it is
-   *  a private relay: its contact secret, which a node's msg1 must open under. */
-  constructor(authority = "relay", { secret = null, rekeyAfterFrames = 1 << 24 } = {}) {
+  /** `authority` is the host[:port] the relay's URLs name, and `aliases` others it also
+   *  answers at, as one relay behind two names does. With a `secret` (32 bytes) it is a
+   *  private relay: its contact secret, which a node's msg1 must open under. */
+  constructor(authority = "relay", { secret = null, rekeyAfterFrames = 1 << 24, aliases = [] } = {}) {
     this.authority = authority;
+    this.aliases = aliases;
     this.secret = secret ?? ZERO32;
     this.rekeyAfterFrames = rekeyAfterFrames;
     this.identity = relayIdentity(authority);
@@ -109,8 +111,10 @@ export class FakeRelay {
     this.stalled = [];
   }
 
-  /** The URL a node registers with (`relayUrl`). */
-  url(secret = null) { return relayUrl(this.authority, secret); }
+  /** The URL a node registers with (`relayUrl`), at `authority` (one of its aliases, say). */
+  url(secret = null, authority = this.authority) {
+    return `ws://${this.key}${secret ? "." + hex(secret) : ""}@${authority}`;
+  }
 
   factory() {
     return {
@@ -122,7 +126,7 @@ export class FakeRelay {
 
   connect(dest) {
     const m = /^wss?:\/\/([^/?#]+)\/v1\/(?:\?splice=([0-9a-f]{32}))?$/.exec(dest);
-    if (!m || m[1] !== this.authority) return null;
+    if (!m || (m[1] !== this.authority && !this.aliases.includes(m[1]))) return null;
     return m[2] ? this.spliceEnd(m[2]) : this.control();
   }
 

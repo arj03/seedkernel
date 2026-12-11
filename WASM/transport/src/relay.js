@@ -134,7 +134,7 @@ class RelayConn {
       this.upSince = now();
       statusChanged();
       for (const settle of this.waiters.splice(0)) settle(true);
-    } else if (!this.registered || this.origin !== relays.home) {
+    } else if (!this.registered || relays.homeConn() !== this) {
       // Calls and tells are taken on the home relay alone, once registered there: a relay
       // this node only calls through has no reason to send either.
     } else if (type === R_CALL && body.length === PK_LEN + TICKET_LEN) {
@@ -162,17 +162,23 @@ class RelayConn {
 
 class Relays {
   constructor() {
-    this.conns = new Map();    // origin to its one RelayConn
+    this.conns = new Map();    // relay key to its one RelayConn, wherever it was dialed
     this.home = null;          // origin of the relay this node stays registered on, or null
     this.homeAddr = null;      // and that relay's address
     this.retryAt = Infinity;   // when a dropped home relay is dialed again
     this.retryMs = RELAY_RETRY_MS; // the ceiling of the next redial's wait
   }
 
+  /** The link to the home relay, dialed at its origin, or null. */
+  homeConn() {
+    const c = this.homeAddr ? this.conns.get(this.homeAddr.key) : null;
+    return c && c.origin === this.home ? c : null;
+  }
+
   /** 0 no relay, 1 registered on it, 2 waiting to (re)connect. */
   state() {
     if (!this.home) return 0;
-    const c = this.conns.get(this.home);
+    const c = this.homeConn();
     return c && c.registered ? 1 : 2;
   }
 
@@ -186,10 +192,8 @@ class Relays {
     }
     if (addr && secret) addr.secret = secret;
     const origin = addr ? addr.origin : null;
-    if (this.home && this.home !== origin) {
-      const old = this.conns.get(this.home);
-      if (old) this.drop(old);
-    }
+    const old = this.homeConn();
+    if (old && !(addr && old.origin === origin && old.key === addr.key)) this.drop(old);
     this.home = origin;
     this.homeAddr = addr;
     this.retryAt = Infinity;
@@ -198,24 +202,31 @@ class Relays {
     if (addr) await this.dialHome();
   }
 
-  /** The one link to the relay at `addr`, dialed if there is none. A link already up keeps
-   *  the secret it was dialed with, so a peer's address need not carry the home relay's. A
-   *  link pinned to another key is the home relay's word against a peer address's: the
+  /** The one link to the relay `addr` names, by its key, dialed if there is none. A relay
+   *  is its key, not its origin: one answering at two (`ws://` and `wss://`, a name and an
+   *  address) registers whichever link proved this node's key last and routes its calls
+   *  there, so a call through it uses the link already up, wherever it was dialed, and the
+   *  `home` dial replaces a link dialed elsewhere. A link already up keeps the secret it
+   *  was dialed with, so a peer's address need not carry the home relay's. A link at the
+   *  origin pinned to another key is the home relay's word against a peer address's: the
    *  `home` dial replaces it, and a call gets null, so an address that names the wrong key
    *  cannot take the node off its relay. A dial that fails leaves it gone, so its `ready`
    *  answers false. */
   async conn(addr, home = false) {
-    let c = this.conns.get(addr.origin);
-    if (c && c.key !== addr.key) {
-      if (!home) return null;
+    let c = this.conns.get(addr.key);
+    if (c && home && c.origin !== addr.origin) {
       this.drop(c);
       c = null;
     }
-    if (!c) {
-      c = new RelayConn(addr);
-      this.conns.set(addr.origin, c);
-      await c.open();
+    if (c) return c;
+    for (const other of [...this.conns.values()]) {
+      if (other.origin !== addr.origin) continue;
+      if (!home) return null;
+      this.drop(other);
     }
+    c = new RelayConn(addr);
+    this.conns.set(addr.key, c);
+    await c.open();
     return c;
   }
 
@@ -228,15 +239,15 @@ class Relays {
   /** Close a relay link. */
   drop(c) {
     // Off the map first, so its closing is not taken for a lost home relay.
-    if (this.conns.get(c.origin) === c) this.conns.delete(c.origin);
+    if (this.conns.get(c.key) === c) this.conns.delete(c.key);
     c.close();
     c.onLinkClosed();
   }
 
   onGone(c) {
-    if (this.conns.get(c.origin) !== c) return;
-    this.conns.delete(c.origin);
-    if (this.home !== c.origin) return;
+    if (this.conns.get(c.key) !== c) return;
+    this.conns.delete(c.key);
+    if (!this.homeAddr || c.key !== this.homeAddr.key || c.origin !== this.home) return;
     statusChanged();
     // A registration that held longer than the longest wait starts the backoff over.
     if (c.upSince < now() - RELAY_RETRY_MAX_MS) this.retryMs = RELAY_RETRY_MS;
@@ -262,7 +273,8 @@ class Relays {
     if (!c || !(await c.ready())) return { linkId: 0 };
     const ticket = await randomBytes(TICKET_LEN);
     if (!(await c.send(concatBytes([Uint8Array.of(R_CALL), fromHex(peer), ticket])))) return { linkId: 0 };
-    const dest = spliceDest(addr.origin, ticket);
+    // At the origin of the link the call went on: the relay `addr` names, however it spells it.
+    const dest = spliceDest(c.origin, ticket);
     return { ...(await netLinkOpen(dest)), dest };
   }
 
@@ -286,7 +298,7 @@ class Relays {
 
   /** Hand `bytes` to the home relay, unread (`tell`). Resolves whether they went. */
   async tell(bytes) {
-    const c = this.home ? this.conns.get(this.home) : null;
+    const c = this.homeConn();
     if (!c || !c.registered) return false;
     return c.send(concatBytes([Uint8Array.of(R_TELL), bytes]));
   }

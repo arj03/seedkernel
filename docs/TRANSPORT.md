@@ -130,6 +130,7 @@ A node bounds connections that have not authenticated, and every bound is local 
 - **A per-source cap spans all tiers and is not evictable**, so one source cannot push another out. A source is an IPv4 address or an IPv6 /64, since one machine is routinely given a whole /64.
 - **A proved msg1 is spent.** Its ephemeral key is remembered (a bounded, drop-oldest set) and a second sighting draws silence.
 - **Three deadlines**: one for msg1 to open, one for the rest of the handshake, and an idle timeout after which an authenticated link with no traffic either way is closed with the end-of-stream record.
+- **Keepalives.** The records `0xff` (ask) and `0xfe` (answer) are the link's own, and every ask is answered. An accept asks once authenticated, so both ends learn the other answers. From then on an end that has heard nothing from its peer for `linkKeepaliveMs` (15 s) looks at its outbound backlog: one that drained since its last look is the peer taking bytes, an empty one is an idle line and asks, and one still waiting asks nothing, since the ask would wait behind it. Twice `linkKeepaliveMs` without news drops the link. So either end finds a dead peer whatever carries the link, a slow but live one is kept, and a peer that predates keepalives is never held to them.
 
 ## Requests
 
@@ -184,6 +185,8 @@ A relay is a peer. A node opens one link to it at `<origin>/v1/` over WebSocket 
 
 **Registration is the handshake.** msg3 proves the node's key, and the relay routes calls for that key to the link that proved it last, saying so with a `registered` message. Nothing else registers a key.
 
+**A relay is its key.** A node holds one link per relay key, wherever it was dialed, and a call through the relay goes on that link and opens its splice at that link's origin. A relay answering at two origins (`ws://` and `wss://`, a name and an address) routes a key's calls to the link that registered it last, so a second link would take the node's calls from the link that answers them.
+
 **The relay wire** is `[type u8][body]` inside the relay link's records:
 
 | Type | Direction | Body | Meaning |
@@ -194,7 +197,7 @@ A relay is a peer. A node opens one link to it at `<origin>/v1/` over WebSocket 
 | `0x06` | relay → node | `[to 32][ticket 16]` | unreachable (a node may ignore it) |
 | `0x08` | both | `[bytes ..]` | tell: opaque bytes between the node's host and the relay, such as seedrelay's rooms |
 
-**Splices.** A caller picks a fresh 16-byte ticket and sends a call. The relay sends the callee an incoming message with a ticket of its own, on the callee's relay link only. Each end then opens `<origin>/v1/?splice=<ticket hex>`, the caller only once its call is on the wire, and the relay joins the two sockets. The caller's end runs the handshake as initiator, pinned to the key it called; the callee's end is an ordinary accept under its own contact secret and budgets, with the caller's key as its source. For a key it cannot reach, the relay refuses the caller's splice socket, which is how the caller learns the callee is absent. A node takes calls only on its home relay's link, once registered.
+**Splices.** A caller picks a fresh 16-byte ticket and sends a call. The relay sends the callee an incoming message with a ticket of its own, on the callee's relay link only. Each end then opens `<origin>/v1/?splice=<ticket hex>`, the caller only once its call is on the wire, and the relay joins the two sockets. The caller's end runs the handshake as initiator, pinned to the key it called; the callee's end is an ordinary accept under its own contact secret and budgets, with the caller's key as its source. For a key it cannot reach, the relay refuses the caller's splice socket, which is how the caller learns the callee is absent; one that arrives before its call, which crossed on another socket, waits for it. A node takes calls only on its home relay's link, once registered.
 
 - **Nothing on the path names a key.** Registration, calls and tells travel in records under the same hybrid secrets, so nobody on the path can write to the link, and only the relay itself can name a caller.
 - **A relay joins two sockets and nothing more.** The handshake already proves who is at the other end, so the relay needs to know only which two sockets belong together. One socket per pair makes the relay's backpressure TCP's, so one slow peer cannot stall another, and records are encrypted once, end to end. Multiplexing over the relay link would need a window per peer, and a relay that could drop single records would break the strict nonce order.
@@ -281,7 +284,7 @@ The client's parameters cross at Initial too, as a TLS ClientHello carries them,
 
 **Streams.** Each end opens one unidirectional stream (`initial_max_streams_bidi` 0, `initial_max_streams_uni` 1) and writes the link's frames on it as `[len u32][frame]`, unsealed: every packet is already one AEAD under keys only the two authenticated ends hold, so a record layer above it would be a second, redundant one. The end-of-stream record of §12.6.1 is an empty frame, `[0 u32]`, followed by the stream's FIN.
 
-**Transport parameters a peer should match**: `max_idle_timeout` 30 s, the stream and connection windows 4 MiB, no greasing of the fixed bit (RFC 9287), since the fixed bit is how a UDP socket tells QUIC packets from probes. An end sends a keep-alive after 5 s of silence, which holds NAT mappings open. A path starts at 1200-byte packets and probes up to 1452 (RFC 8899).
+**Transport parameters a peer should match**: `max_idle_timeout` 30 s, the stream and connection windows 4 MiB, no greasing of the fixed bit (RFC 9287), since the fixed bit is how a UDP socket tells QUIC packets from probes. QUIC sends no keep-alive of its own: the link's keepalive asks well inside the idle timeout on an idle path, which also holds its NAT mappings open, so a `linkKeepaliveMs` of 0, or one near 30 s, loses an idle UDP path after 30 s. A path starts at 1200-byte packets and probes up to 1452 (RFC 8899).
 
 **The heap.** All of a node's connections live in quic.wasm's one heap, capped at 48 MiB, and a peer chooses much of what its own holds: up to a window past a gap it leaves in its stream, up to a window this end has not read, and up to a window this end sent and the peer has not acked. So each allocation is charged to its connection, and one that does not fit closes the connection holding the most of the heap and tries again. A peer that pins its windows loses its own connection before any that holds less; an honest connection holding more, as a fast transfer far away can, goes first. The closed connection's peer hears nothing and gives up at its idle timeout.
 

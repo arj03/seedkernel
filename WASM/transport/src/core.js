@@ -102,6 +102,8 @@ const maxAuthed = policy("maxAuthedLinks");
 // Deadlines; 0 disables each.
 // How long an authenticated link may carry no traffic.
 const linkIdleTimeoutMs = policy("linkIdleTimeoutMs");
+// How long a link may hear nothing before its keepalive looks at the line (ake.js `lookAtLine`).
+const linkKeepaliveMs = policy("linkKeepaliveMs");
 // How long an open correlation waits for its response: the transport's bound on its own
 // state, not the caller's deadline, which the host owns.
 const requestTimeoutMs = policy("requestTimeoutMs");

@@ -121,7 +121,7 @@ export type PlatformFs = SyncRawFiles;
 export interface PlatformNet {
   /** Host-owned socket settings, and the dispatchers socket events arrive through,
    *  installed once before any channel opens. */
-  install(keepAliveMs: number, closeGraceMs: number, events: NetDispatchers): void;
+  install(closeGraceMs: number, events: NetDispatchers): void;
   /** An outbound duplex (id never 0) that buffers sends until it connects. */
   connect(host: string, port: number): number;
   /** Bind a listener and answer its port; a failure throws the OS's reason. Accepts arrive

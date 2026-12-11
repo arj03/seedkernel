@@ -945,6 +945,49 @@ await test("IDLE: traffic keeps a link alive across the clock", async (keep) => 
   assert(!st.a.closed && !st.b.closed, "a link with traffic on it must not be retired");
 });
 
+await test("KEEPALIVE: a dial whose peer stops answering drops the link, whatever the socket says", async (keep) => {
+  const st = keep(await upPair(undefined, { linkKeepaliveMs: 40, linkIdleTimeoutMs: 0 }, { linkKeepaliveMs: 40, linkIdleTimeoutMs: 0 }));
+  await settle(200);
+  assert(!st.a.closed && !st.b.closed, "a quiet link whose peer answers is kept");
+  st.chans[1].hold(); // B's writes go nowhere, and A's socket never closes
+  await until(() => st.a.closed, 2000, "the unanswered dial to drop its link");
+  assert(st.a.reason === "timeout", `an unanswered keepalive is a timeout, got ${st.a.reason}`);
+});
+
+await test("KEEPALIVE: an accept whose dial stops answering drops the link too", async (keep) => {
+  const opts = { linkKeepaliveMs: 40, linkIdleTimeoutMs: 0 };
+  const st = keep(await upPair(undefined, opts, opts));
+  await settle(200);
+  st.chans[0].hold(); // A's writes go nowhere, and B's socket never closes
+  await until(() => st.b.closed, 2000, "the unanswered accept to drop its link");
+  assert(st.b.reason === "timeout", `an unanswered keepalive is a timeout, got ${st.b.reason}`);
+});
+
+await test("KEEPALIVE: a draining backlog is the peer taking bytes, and a stuck one is not", async (keep) => {
+  const st = keep(await upPair(undefined, { linkKeepaliveMs: 100, linkIdleTimeoutMs: 0 }, { linkKeepaliveMs: 0, linkIdleTimeoutMs: 0 }));
+  const a = st.chans[0], from = a.sent.length;
+  a.backlog = 1e12; // A's writes wait for the wire
+  await Promise.all(Array.from({ length: 12 }, () => st.A.request(st.B.peerId, PROTO, new Uint8Array(100))));
+  st.chans[1].hold(); // and A hears nothing more from B
+  const sizes = a.sent.slice(from).map((h) => h.length / 2);
+  let held = sizes.reduce((x, y) => x + y, 0);
+  // One write drains every 25 ms: about 300 ms of a silent peer, past twice the keepalive.
+  for (const n of sizes.slice(0, -1)) {
+    await settle(25);
+    a.backlog = held -= n;
+  }
+  assert(!st.a.closed, "a peer taking bytes is kept, however long its answer would wait");
+  await until(() => st.a.closed, 2000, "the link to drop once its backlog stops draining");
+  assert(st.a.reason === "timeout", `a stuck backlog is a timeout, got ${st.a.reason}`);
+});
+
+await test("KEEPALIVE: keepalives are not traffic to the idle clock", async (keep) => {
+  const opts = { linkKeepaliveMs: 20, linkIdleTimeoutMs: 200 };
+  const st = keep(await upPair(undefined, opts, opts));
+  await until(() => st.a.closed, 4000, "the idle clock to retire a link carrying only keepalives");
+  assert(st.a.reason === "local" || st.a.reason === "clean", `an idle retirement, got ${st.a.reason}`);
+});
+
 await test("CLOSING: a request sent while its link closes redials instead of vanishing", async (keep) => {
   // A link leaves routing as soon as it closes, not once its queued teardown has run, since
   // until then it could only drop a frame routed to it. Here the idle clock closes A's link

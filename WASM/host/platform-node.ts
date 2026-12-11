@@ -92,14 +92,13 @@ export function nodePlatform(o: NodePlatformOptions = {}): Required<Platform> & 
   const sockets = new Map<number, Socket>();
   const servers: Server[] = [];
   let socketSeq = 0, localSeq = 0;
-  let limits: { keepAliveMs: number; graceMs: number; events: NetDispatchers } | null = null;
+  let limits: { graceMs: number; events: NetDispatchers } | null = null;
 
   /** One socket under the ABI's rules: the first read may start at once and each later one
    *  waits for `resume`, and only a close the host did not make is reported. */
   function adopt(socket: Socket): number {
     const id = ++socketSeq;
     sockets.set(id, socket);
-    socket.setKeepAlive(true, limits!.keepAliveMs);
     socket.on("data", (chunk: Buffer) => {
       socket.pause();
       limits!.events.deliver(id, new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength));
@@ -116,8 +115,8 @@ export function nodePlatform(o: NodePlatformOptions = {}): Required<Platform> & 
   }
 
   const net: PlatformNet = {
-    install(keepAliveMs, graceMs, events) {
-      limits = { keepAliveMs, graceMs, events };
+    install(graceMs, events) {
+      limits = { graceMs, events };
     },
     connect: (host, port) => adopt(tcpConnect(port, host)),
     listen: (hostname, port) => new Promise<number>((resolve, reject) => {

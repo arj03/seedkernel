@@ -13,6 +13,10 @@ export const TRANSPORT_APP_CONFIG = Object.freeze({
   maxFrameBytes: MAX_FRAME_BYTES,
   maxPreAuthQueueSlices: 4096,
   linkIdleTimeoutMs: 300_000,
+  // How long a link may hear nothing from its peer before it looks at its line, asking for
+  // a keepalive if the line is idle; twice this without news drops the link (ake.js
+  // `lookAtLine`). 0 never asks, though it still answers.
+  linkKeepaliveMs: 15_000,
   // How long a correlation waits for its peer. Set it below the invocation deadline for an
   // app to have time to try another holder.
   requestTimeoutMs: 10_000,

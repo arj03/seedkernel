@@ -35,7 +35,6 @@ type netHost struct {
 	listeners []net.Listener
 
 	// Installed by host/platform.ts before any socket opens.
-	keepAlive  time.Duration
 	closeGrace time.Duration
 	fnDeliver  qjs.Value
 	fnClosed   qjs.Value
@@ -55,11 +54,10 @@ func exposeNet(qc *qjs.Context, el *eventLoop) *netHost {
 	o.SetPropertyStr("install", qc.Function(func(qc *qjs.Context, args []qjs.Value) (qjs.Value, error) {
 		n.mu.Lock()
 		defer n.mu.Unlock()
-		n.keepAlive = time.Duration(args[0].Int64()) * time.Millisecond
-		n.closeGrace = time.Duration(args[1].Int64()) * time.Millisecond
-		n.fnDeliver = args[2].GetPropertyStr("deliver")
-		n.fnClosed = args[2].GetPropertyStr("closed")
-		n.fnAccept = args[2].GetPropertyStr("accept")
+		n.closeGrace = time.Duration(args[0].Int64()) * time.Millisecond
+		n.fnDeliver = args[1].GetPropertyStr("deliver")
+		n.fnClosed = args[1].GetPropertyStr("closed")
+		n.fnAccept = args[1].GetPropertyStr("accept")
 		return qjs.Value{}, nil
 	}))
 
@@ -148,14 +146,14 @@ func (n *netHost) dialNet(network, addr string) int64 {
 	defer n.mu.Unlock()
 	n.nextID++
 	id := n.nextID
-	n.chans[id] = newDialChannel(network, addr, n.keepAlive, n.onMsg(id), n.onClose(id), n.closeGrace)
+	n.chans[id] = newDialChannel(network, addr, n.onMsg(id), n.onClose(id), n.closeGrace)
 	return id
 }
 
 // listen accepts inbound byte duplexes. Each reader starts only after `accept` has
 // made the JS channel it delivers to.
 func (n *netHost) listen(host string, port int) (int, error) {
-	lc := net.ListenConfig{KeepAlive: n.keepAlive}
+	lc := net.ListenConfig{KeepAlive: -1} // liveness is the link's keepalive
 	ln, err := lc.Listen(context.Background(), "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
 		return 0, err

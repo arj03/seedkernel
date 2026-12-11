@@ -46,6 +46,7 @@ class QuicPath {
     this.inbound = [];
     this.turnDue = false;
     this.unsent = new Pieces();
+    this.wrote = 0; // bytes written to the channel, for `backlog`
     /** The link's handshake messages for the next call, and the keys it handed down. */
     this.hsOut = [];
     this.hsKeys = null;
@@ -129,9 +130,13 @@ class QuicPath {
     if (this.unsent.bytes + bytes.length + (tail ? tail.length : 0) > MAX_BUFFERED) throw new Error("udp: outbound limit exceeded");
     this.unsent.push(bytes);
     if (tail) this.unsent.push(tail);
+    this.wrote += bytes.length + (tail ? tail.length : 0);
     this.kick();
     return SENT;
   }
+
+  /** What the connection has yet to take, and how much written it has (ake.js `hostChannel`). */
+  backlog() { return { held: this.unsent.bytes, left: this.wrote - this.unsent.bytes }; }
 
   /** The link that reads the streams: `read(bytes)` decodes them, answering a promise when
    *  it has not finished, and nothing more is handed over until it settles. */

@@ -15,7 +15,6 @@ import { engineRealms } from "./engine-realm.js";
 import { type ChannelFactory, type LocalChannels, type RawLink } from "../services/socket-seam.js";
 import {
   SILENT_SOCKET_MS,
-  TCP_KEEPALIVE_MS,
   TCP_LINGER_MS,
 } from "../services/net-limits.js";
 import { FilesFs, type RawFiles } from "../services/fs-files.js";
@@ -91,7 +90,7 @@ export function tcpChannels(net: PlatformNet, silentMs = SILENT_SOCKET_MS): TcpC
   const accepts = new Map<number, (id: number, remoteAddr: string) => void>();
   // Passed once. The inbound budget is TransportHost's, as is the live-socket bound
   // (`maxRawLinks`): a platform holds at most one read per socket until `resume`.
-  net.install(TCP_KEEPALIVE_MS, TCP_LINGER_MS, {
+  net.install(TCP_LINGER_MS, {
     deliver: (id, bytes) => { chans.get(id)?.deliver(u8(bytes)); },
     closed: (id) => { chans.get(id)?.closed(); },
     accept: (port, id, remoteAddr) => {

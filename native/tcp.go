@@ -47,7 +47,7 @@ func newSockChannel(onMsg func([]byte, chan<- struct{}), onClose func(), closeGr
 
 // newDialChannel returns a channel that connects in the background; sends queue until then.
 // network is "tcp", or "unix" for a local socket.
-func newDialChannel(network, addr string, keepAlive time.Duration, onMsg func([]byte, chan<- struct{}), onClose func(), closeGrace time.Duration) *sockChannel {
+func newDialChannel(network, addr string, onMsg func([]byte, chan<- struct{}), onClose func(), closeGrace time.Duration) *sockChannel {
 	c := newSockChannel(onMsg, onClose, closeGrace)
 	ctx, cancel := context.WithCancel(context.Background())
 	c.cancelDial = cancel
@@ -56,7 +56,7 @@ func newDialChannel(network, addr string, keepAlive time.Duration, onMsg func([]
 		// timeout of its own: a dial that never connects never reads, and the host's
 		// silent-socket deadline (host/platform.ts `tcpChannels`) closes the channel, which
 		// cancels ctx.
-		conn, err := (&net.Dialer{KeepAlive: keepAlive}).DialContext(ctx, network, addr)
+		conn, err := (&net.Dialer{KeepAlive: -1}).DialContext(ctx, network, addr)
 		if err != nil {
 			c.fail()
 			return

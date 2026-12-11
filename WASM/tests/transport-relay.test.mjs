@@ -183,6 +183,18 @@ await test("a relay a peer was only called through is left once it idles, and th
   assert(resp[0] === 2, "the next call goes through it again");
 });
 
+await test("a relay reached at two origins is one link, so its calls still reach the node", async (keep) => {
+  const relay = new FakeRelay("relay:1", { aliases: ["alias:1"] });
+  const A = keep(await relayNode(relay)), B = keep(await relayNode(relay)), C = keep(await relayNode(relay));
+  for (const n of [A, B, C]) await joinRelay(n);
+  // B's address spells the relay another way, as one for a console node behind port 80 may.
+  await addr(A, B.peerId, "relay+" + relay.url(null, "alias:1"));
+  assert((await A.request(B.peerId, PROTO, Uint8Array.of(1)))[0] === 1, "A calls B through it");
+  assert(relay.controls.size === 3, `on the link A registered with, got ${relay.controls.size} relay links`);
+  await addr(C, A.peerId, "relay+" + RELAY);
+  assert((await C.request(A.peerId, PROTO, Uint8Array.of(2)))[0] === 2, "and A still takes calls on it");
+});
+
 await test("a relay socket whose close the host refuses is closed on a later wake, however often refused", async (keep) => {
   const relay = new FakeRelay("relay:1");
   let refusals = 2;

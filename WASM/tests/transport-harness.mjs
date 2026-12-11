@@ -268,6 +268,7 @@ export async function makeTransportHost(opts = {}) {
     ...(opts.transportHalfOpen?.verified === undefined ? {} : { maxHalfOpenVerified: opts.transportHalfOpen.verified }),
     ...(opts.transportHalfOpen?.authed === undefined ? {} : { maxAuthedLinks: opts.transportHalfOpen.authed }),
     ...(opts.linkIdleTimeoutMs === undefined ? {} : { linkIdleTimeoutMs: opts.linkIdleTimeoutMs }),
+    ...(opts.linkKeepaliveMs === undefined ? {} : { linkKeepaliveMs: opts.linkKeepaliveMs }),
   };
   transport.config = transportConfig;
   const { shell, transport: driver } = await bootShell({
