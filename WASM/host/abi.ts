@@ -68,8 +68,9 @@ interface BridgeProcess {
   hostBlob(): Bytes;
   /** Keep a host blob, which the running host has checked (host-blob.ts
    *  `checkStagedHost`), as the one to try next, under the operator's --host-updates; a
-   *  refusal throws its reason. */
-  stageHost(blob: Uint8Array): Maybe<void>;
+   *  refusal throws its reason. Absent where there are no host slots (a page, a library
+   *  node), so the node offers no `host` (§12.1). */
+  stageHost?(blob: Uint8Array): Maybe<void>;
 }
 
 /** The platform's symmetric primitives, which the host's crypto passes on. */

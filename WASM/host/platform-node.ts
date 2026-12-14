@@ -85,7 +85,7 @@ export function nodePlatform(o: NodePlatformOptions = {}): Required<Platform> & 
     // OpenSSL, synchronously, rather than WebCrypto's promise per record.
     ...nodeSymmetric,
     hostBlob: o.hostBlob ?? packageHostBlob,
-    stageHost: o.stageHost ?? (() => { throw new Error("host: a library node runs its package's host and takes no updates"); }),
+    stageHost: o.stageHost,
   };
 
   // ── sockets ────────────────────────────────────────────────────────────────

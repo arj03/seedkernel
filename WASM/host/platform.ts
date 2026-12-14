@@ -255,6 +255,7 @@ export function platformHost({ bridge, fs: files, net, udp }: Platform): Platfor
    *  default transport. */
   const hostEnv = u8(bridge.hostBlob());
   const hostParts = readHostBlob(hostEnv);
+  const stageHost = bridge.stageHost;
   const sodium = engineSodium(engine, hostParts.sodium, hostParts.mldsa, (n) => u8(bridge.random(n)), bridge);
 
   const tcp = net && tcpChannels(net);
@@ -284,10 +285,10 @@ export function platformHost({ bridge, fs: files, net, udp }: Platform): Platfor
         },
         // The successor is this host's to vet, as an app bundle is; the loader only keeps
         // it.
-        host: {
+        host: stageHost && {
           stage: async (blob: Uint8Array) => {
             checkStagedHost(sodium, hostEnv, PLATFORM_ABI, blob);
-            await bridge.stageHost(blob);
+            await stageHost(blob);
           },
         },
       },

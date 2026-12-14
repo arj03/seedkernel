@@ -182,7 +182,6 @@ export function browserPlatform(o: BrowserPlatformOptions): Platform & { teardow
     bridge: {
       ...web.bridge,
       hostBlob: () => o.hostBlob,
-      stageHost: () => { throw new Error("host: a page runs the host it is served and takes no updates"); },
     },
     fs: o.files ?? memoryRawFiles(),
     teardown: web.teardown,
