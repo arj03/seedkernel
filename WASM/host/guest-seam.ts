@@ -60,10 +60,6 @@ export interface Spend {
 /** The calling guest's execution segment, as the seam sees it. A class because one is
  *  built per host call, on the record layer's hot path. */
 export class CallBudget {
-  /** Set by a name whose answer is new work (`link/deliver`): the caller resumes as a new
-   *  turn under a fresh budget. The handoff deadline is unchanged. */
-  detached = false;
-
   /** @param remainingMs what is left of the segment (`Infinity` when unbudgeted). Zero
    *    is refused here, so no handler needs to check again.
    *  @param causalClock the clock of the self-initiated work this call belongs to, if any.
@@ -83,10 +79,6 @@ export class CallBudget {
     if (ms <= 0) return;
     this.spend.consumedMs += ms;
     this.causalClock?.charge(ms);
-  }
-
-  detach(): void {
-    this.detached = true;
   }
 }
 

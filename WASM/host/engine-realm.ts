@@ -67,6 +67,10 @@ const HAND_OVER_BYTES = 16 * 1024;
 interface InvocationBudget extends Spend {
   budgetMs: number;
   wallDeadline: number;
+  /** Who awaits this invocation's answer, until it is settled. */
+  answer?: Answer;
+  /** The guest answered it itself, rather than its deadline or a failure settling it. */
+  answered: boolean;
   /** Fails this invocation while its answer is pending, answering whether it was. */
   reject?: (err: Error) => boolean;
 }
@@ -82,12 +86,20 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
 
     // Callers awaiting an invocation's answer (§12.3), by invocation id. Removed on
     // settlement, so a late report finds nothing.
-    const invocations = new Map<number, Answer>();
+    const invocations = new Map<number, InvocationBudget>();
     let invocationSeq = 0;
     const takeInvocation = (id: number) => {
       const invocation = invocations.get(id);
       invocations.delete(id);
       return invocation;
+    };
+    // An invocation ends one of two ways: the guest answers it (here, its only path), or
+    // the host settles it (`fail`, `discard`). Only the first marks it answered.
+    const guestAnswer = (id: number): Answer | undefined => {
+      const invocation = takeInvocation(id);
+      if (!invocation) return undefined;
+      invocation.answered = true;
+      return invocation.answer;
     };
 
     // The invocation whose code holds the thread, or last did.
@@ -100,6 +112,7 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
         budgetMs: Math.min(configuredMs, deadlineMs),
         wallDeadline: deadlineMs === Infinity ? Infinity : monotonicMs() + deadlineMs,
         consumedMs: 0,
+        answered: false,
       };
     };
 
@@ -161,12 +174,15 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
       throw new Error(dec.decode(inst.read(bufPtr, -2 - r)));
     };
 
-    // Settle a parked host.call and run its continuation, on the invocation that made the
-    // call, or on a fresh one for a detached call.
+    // Settle a parked host.call and run its continuation on the invocation that made the
+    // call. In an ownTurns realm, work the guest carries on after answering that invocation
+    // (a delivered request's reply, a chain of module calls) is a new turn (§12.3): on the
+    // answered invocation's spent clock it would be cut off before it ran. Until the guest
+    // answers, the invocation's own deadline bounds it.
     const settle = (callId: number, bytes: Uint8Array | null, error: unknown,
       budget: CallBudget, made: InvocationBudget): void => {
       if (!alive) return;
-      const under = budget.detached ? create() : made;
+      const under = opts.ownTurns && made.answered ? create() : made;
       causalContext.run(budget.causalClock, () => {
         try {
           const len = bytes ? stage(bytes, true) : stage(enc.encode(errMessage(error)));
@@ -177,7 +193,7 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
           // call may be answered already (a prefetch), which leaves the ones still open.
           const failure = err instanceof Error ? err : new Error(String(err));
           if (under.reject?.(failure)) return;
-          for (const invocation of invocations.values()) invocation.reject(failure);
+          for (const invocation of invocations.values()) invocation.answer?.reject(failure);
           invocations.clear();
         }
       });
@@ -221,11 +237,10 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
         // The preamble's two reports. The id is taken first: a guest can call these
         // globals itself, and a made-up id must not buy a host copy.
         callDone: (id, ptr, len) => {
-          const invocation = takeInvocation(id);
-          invocation?.resolve(inst.read(ptr, len));
+          guestAnswer(id)?.resolve(inst.read(ptr, len));
         },
         callFail: (id, ptr, len) => {
-          takeInvocation(id)?.reject(new Error(dec.decode(inst.read(ptr, len))));
+          guestAnswer(id)?.reject(new Error(dec.decode(inst.read(ptr, len))));
         },
       },
     };
@@ -233,7 +248,7 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
     const discard = (reason = REALM_DISPOSED): void => {
       if (!alive) return;
       alive = false;
-      for (const invocation of invocations.values()) invocation.reject(new Error(reason));
+      for (const invocation of invocations.values()) invocation.answer?.reject(new Error(reason));
       invocations.clear();
       deadlines.disarmAll();
       inst.dispose();
@@ -278,10 +293,11 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
       // Kept through every host-call settlement; a later entry gets its own.
       const budget = create(deadlineMs);
       const id = ++invocationSeq;
-      invocations.set(id, answer);
+      budget.answer = answer;
+      invocations.set(id, budget);
       const fail = (err: Error): boolean => {
         const invocation = takeInvocation(id);
-        invocation?.reject(err);
+        invocation?.answer?.reject(err);
         return invocation !== undefined;
       };
       budget.reject = fail;

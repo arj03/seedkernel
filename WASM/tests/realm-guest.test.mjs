@@ -1193,30 +1193,61 @@ async function testOutOfMemoryFailsTheWaiter() {
   console.log("  OK\n");
 }
 
-async function testDetachedAnswerIsANewTurn() {
-  console.log("Test: a detached call's answer resumes as a new turn, not under a spent invocation (§12.3)");
+async function testOwnTurnsResumeAsNewTurns() {
+  console.log("Test: an ownTurns realm resumes a host call that outlived its answered invocation as a new turn (§12.3)");
 
-  // `deliver` detaches and never answers, so its own handoff deadline (the invocation's
-  // 100 ms) settles it; `remaining` records the remainder its continuation was given.
+  // The invocation answers at once and leaves `park` waiting. `park` never answers, so its
+  // own handoff deadline settles it once the invocation's 300 ms are spent; `remaining`
+  // records the remainder its continuation was given.
   const remaining = [];
   const realm = await hostRealm({
     source: `function onHost(tag) {
-      host.call("deliver", tag).then(() => {}, () => {})
+      host.call("park", tag).then(() => {}, () => {})
         .then(() => host.call("remaining", tag)).catch(() => {});
       return tag;
     }`,
-    deadlineMs: 5000,
+    deadlineMs: 300,
+    ownTurns: true,
     hostCall: (name, tag, budget) => {
       if (name === "remaining") { remaining.push(budget.remainingMs); return Promise.resolve(tag); }
-      budget.detach?.();
       return new Promise(() => {});
     },
   });
   try {
-    await realm.call(Uint8Array.of(1), 100);
+    await realm.call(Uint8Array.of(1));
     for (let waited = 0; remaining.length === 0 && waited < 2000; waited += 10) await sleep(10);
-    assert(remaining.length === 1 && remaining[0] > 1000,
-      `the answer resumed under a fresh turn, not the invocation's spent 100 ms (${JSON.stringify(remaining)})`);
+    assert(remaining.length === 1 && remaining[0] > 200,
+      `the answer resumed under a fresh turn, not the invocation's spent 300 ms (${JSON.stringify(remaining)})`);
+  } finally {
+    realm.dispose();
+  }
+
+  console.log("  OK\n");
+}
+
+async function testOwnTurnsUnansweredKeepsItsDeadline() {
+  console.log("Test: an ownTurns invocation that has not answered stays bound by its own deadline (§12.3)");
+
+  // Eight 30 ms calls in a row overrun the invocation's 100 ms; `done` comes after them.
+  const seen = [];
+  const realm = await hostRealm({
+    source: `async function onHost(tag) {
+      for (let i = 0; i < 8; i++) await host.call("step", tag);
+      await host.call("done", tag);
+      return tag;
+    }`,
+    deadlineMs: 100,
+    ownTurns: true,
+    hostCall: (name, tag) => {
+      seen.push(name);
+      return new Promise((resolve) => setTimeout(() => resolve(tag), 30));
+    },
+  });
+  try {
+    const caller = await realm.call(Uint8Array.of(1)).then(() => "answered", (err) => err.message);
+    assert(/deadline/.test(caller), `the caller's wait ended at the deadline (${caller})`);
+    await sleep(500);
+    assert(!seen.includes("done"), `the guest ran on past its deadline (${seen.join(",")})`);
   } finally {
     realm.dispose();
   }
@@ -1298,7 +1329,8 @@ await testPreviousAbiRefused();
 await testSafeRealmConcurrency();
 await testDeferredKeepsItsDeadline();
 await testOutOfMemoryFailsTheWaiter();
-await testDetachedAnswerIsANewTurn();
+await testOwnTurnsResumeAsNewTurns();
+await testOwnTurnsUnansweredKeepsItsDeadline();
 await testOwnTurns();
 
 summary("Results");

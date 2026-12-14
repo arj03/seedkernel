@@ -394,7 +394,7 @@ globalThis.__hostRealm = (realm) => ({
   dispose: () => realm.dispose(),
 });
 // With the budget a realm would pass: an unbounded segment, no causal root, no spend.
-const __testBudget = { remainingMs: Infinity, causalClock: undefined, charge() {}, detach() {} };
+const __testBudget = { remainingMs: Infinity, causalClock: undefined, charge() {} };
 // An answer in parts comes back joined, as the guest reads it (engine-realm.ts stage).
 globalThis.__callSeam = async (name, ab) => {
   const r = await __guestSeam(name, new Uint8Array(ab), __testBudget);

@@ -694,42 +694,87 @@ func TestGuestRealmDeferredKeepsItsDeadline(t *testing.T) {
 	}
 }
 
-// A detached host call's answer is a new turn of its realm, not the tail of the invocation
-// that made it (§12.3): it resumes under the realm's own ceiling instead of that
-// invocation's spent remainder. realm-guest.test.mjs (testDetachedAnswerIsANewTurn) runs
-// the same scenario on the JS targets.
-func TestGuestRealmDetachedAnswerIsANewTurn(t *testing.T) {
+// An ownTurns realm resumes a host call that outlived its answered invocation as a new turn
+// (§12.3): under the realm's own ceiling, not that invocation's spent clock.
+// realm-guest.test.mjs (testOwnTurnsResumeAsNewTurns) runs the same scenario on the JS
+// targets.
+func TestGuestRealmOwnTurnsResumeAsNewTurns(t *testing.T) {
 	guestSeamRealm(t)
-	// `deliver` detaches and never answers, so its own handoff deadline settles it;
-	// `remaining` records the remainder the realm handed the continuation.
-	if _, err := qc.Eval("detaching-seam.js", `
+	// `park` never answers, so its own handoff deadline settles it once the invocation's
+	// 300 ms are spent; `remaining` records the remainder the realm handed the continuation.
+	if _, err := qc.Eval("parking-seam.js", `
 		globalThis.__remaining = [];
 		globalThis.__guestSeam = (name, tag, budget) => {
 		  if (name === "remaining") {
 		    __remaining.push(budget.remainingMs);
 		    return Promise.resolve(tag);
 		  }
-		  budget.detach?.();
 		  return new Promise(() => {});
 		};
+		globalThis.__src = "function onHost(tag) {" +
+		  "  host.call('park', tag).then(() => {}, () => {})" +
+		  "    .then(() => host.call('remaining', tag)).catch(() => {});" +
+		  "  return tag;" +
+		  "}";
 	`); err != nil {
 		t.Fatal("build seam:", err)
 	}
-	newTestRealmBudget(t, "{}", `
-		function onHost(tag) {
-		  host.call("deliver", tag).then(() => {}, () => {})
-		    .then(() => host.call("remaining", tag)).catch(() => {});
-		  return tag;
-		}
-	`, 5000)
+	if _, err := callRealm(`(async () => {
+		globalThis.__realm = __hostRealm(await createRealm({ source: __src, hostCall: __guestSeam,
+		  deadlineMs: 300, ownTurns: true }));
+		return new Uint8Array();
+	})`, 10*time.Second); err != nil {
+		t.Fatal("createRealm:", err)
+	}
 	defer func() { _, _ = qc.Eval("dispose.js", `__realm.dispose()`) }()
 
 	if _, err := callRealm(`(async () => {
-		await __realm.call(Uint8Array.of(1), 100);
+		await __realm.call(Uint8Array.of(1));
 		for (let waited = 0; __remaining.length === 0 && waited < 2000; waited += 10)
 		  await new Promise((r) => setTimeout(r, 10));
-		if (!(__remaining.length === 1 && __remaining[0] > 1000))
+		if (!(__remaining.length === 1 && __remaining[0] > 200))
 		  throw new Error("the answer resumed under the spent invocation: " + JSON.stringify(__remaining));
+		return new Uint8Array();
+	})`, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An ownTurns invocation that has not answered stays bound by its own deadline (§12.3):
+// only work carried on after the guest answered resumes as a new turn.
+// realm-guest.test.mjs (testOwnTurnsUnansweredKeepsItsDeadline) runs the same scenario on
+// the JS targets.
+func TestGuestRealmOwnTurnsUnansweredKeepsItsDeadline(t *testing.T) {
+	guestSeamRealm(t)
+	// Eight 30 ms calls in a row overrun the invocation's 100 ms; `done` comes after them.
+	if _, err := qc.Eval("stepping-seam.js", `
+		globalThis.__seen = [];
+		globalThis.__guestSeam = (name, tag) => {
+		  __seen.push(name);
+		  return new Promise((resolve) => setTimeout(() => resolve(tag), 30));
+		};
+		globalThis.__src = "async function onHost(tag) {" +
+		  "  for (let i = 0; i < 8; i++) await host.call('step', tag);" +
+		  "  await host.call('done', tag);" +
+		  "  return tag;" +
+		  "}";
+	`); err != nil {
+		t.Fatal("build seam:", err)
+	}
+	if _, err := callRealm(`(async () => {
+		globalThis.__realm = __hostRealm(await createRealm({ source: __src, hostCall: __guestSeam,
+		  deadlineMs: 100, ownTurns: true }));
+		return new Uint8Array();
+	})`, 10*time.Second); err != nil {
+		t.Fatal("createRealm:", err)
+	}
+	defer func() { _, _ = qc.Eval("dispose.js", `__realm.dispose()`) }()
+
+	if _, err := callRealm(`(async () => {
+		const caller = await __realm.call(Uint8Array.of(1)).then(() => "answered", (e) => e.message);
+		if (!/deadline/.test(caller)) throw new Error("the caller's wait did not end at the deadline: " + caller);
+		await new Promise((r) => setTimeout(r, 500));
+		if (__seen.includes("done")) throw new Error("the guest ran on past its deadline: " + __seen.join(","));
 		return new Uint8Array();
 	})`, 10*time.Second); err != nil {
 		t.Fatal(err)
