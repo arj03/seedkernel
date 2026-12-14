@@ -26,6 +26,7 @@ type sockChannel struct {
 	queue      [][]byte // sends awaiting the writer, in order
 	queued     int      // bytes held in queue, reported by buffered()
 	dead       bool
+	lingering  bool // closed gracefully: the writer fires onClose once the socket is shut
 	closeGrace time.Duration
 	cancelDial context.CancelFunc // aborts a connect in flight; nil on an accepted socket
 
@@ -141,8 +142,12 @@ func (c *sockChannel) writeLoop() {
 		c.mu.Lock()
 		if len(c.queue) == 0 {
 			if c.dead {
+				lingering := c.lingering
 				c.mu.Unlock()
 				c.conn.Close()
+				if lingering {
+					c.onClose()
+				}
 				return
 			}
 			c.mu.Unlock()
@@ -166,6 +171,7 @@ func (c *sockChannel) writeLoop() {
 
 // terminate is the channel's one dead transition; the first of close/fail wins. flush
 // leaves the queue to drain under closeGrace; notify fires onClose, for the error path.
+// A flush fires it too, once the socket is shut: the owner counts the socket until then.
 func (c *sockChannel) terminate(flush, notify bool) {
 	c.mu.Lock()
 	if c.dead {
@@ -173,6 +179,9 @@ func (c *sockChannel) terminate(flush, notify bool) {
 		return
 	}
 	c.dead = true
+	c.lingering = flush && c.conn != nil
+	// Nothing connected has nothing to flush, so it is gone now.
+	notify = notify || (flush && c.conn == nil)
 	// Before connect no writer will start, so nothing flushes.
 	if !flush || c.conn == nil {
 		c.queue, c.queued = nil, 0

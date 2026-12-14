@@ -172,11 +172,11 @@ func TestResumeBeforeQueuedReadIsCopied(t *testing.T) {
 }
 
 // TestSockChannelCloseFlushesQueuedSends checks the local close contract: queued sends
-// drain to the peer before the socket closes, and close() never fires onClose.
+// drain to the peer before the socket closes, and onClose fires once it has.
 func TestSockChannelCloseFlushesQueuedSends(t *testing.T) {
 	c1, c2 := net.Pipe()
-	var onClosed atomic.Int32
-	c := newTestInboundChannel(c1, func([]byte) {}, func() { onClosed.Add(1) })
+	onClosed := make(chan struct{}, 2)
+	c := newTestInboundChannel(c1, func([]byte) {}, func() { onClosed <- struct{}{} })
 	c.send([]byte("first"))
 	c.send([]byte("second"))
 	c.close(true)
@@ -199,8 +199,15 @@ func TestSockChannelCloseFlushesQueuedSends(t *testing.T) {
 	if string(got) != "firstsecond" {
 		t.Fatalf("close() must flush queued sends, peer got %q", got)
 	}
-	if onClosed.Load() != 0 {
-		t.Fatal("a deliberate close() must not fire onClose")
+	select {
+	case <-onClosed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a graceful close() must fire onClose once the socket is shut")
+	}
+	select {
+	case <-onClosed:
+		t.Fatal("onClose fired twice")
+	case <-time.After(50 * time.Millisecond):
 	}
 }
 

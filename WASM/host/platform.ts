@@ -129,8 +129,14 @@ export function tcpChannels(net: PlatformNet, silentMs = SILENT_SOCKET_MS): TcpC
       setReadable: (enabled) => { if (enabled) net.resume(id); },
       onData: (cb) => { onData = cb; },
       onClose: (cb) => { onClose = cb; },
-      // A local close never fires `closed`, so drop the entry here.
-      close: (graceful) => { clearTimeout(silent); net.close(id, graceful); chans.delete(id); },
+      // A hard local close never fires `closed`, so drop the entry here. A graceful one
+      // fires it once the socket is gone, and reads no more.
+      close: (graceful) => {
+        clearTimeout(silent);
+        net.close(id, graceful);
+        if (graceful) entry.deliver = () => {};
+        else chans.delete(id);
+      },
     };
   }
 

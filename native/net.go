@@ -114,7 +114,8 @@ func exposeNet(qc *qjs.Context, el *eventLoop) *netHost {
 		return qjs.Value{}, nil
 	}))
 	o.SetPropertyStr("close", qc.Function(func(qc *qjs.Context, args []qjs.Value) (qjs.Value, error) {
-		// A deliberate close never fires onClose, so the entry is dropped here.
+		// The entry is dropped here: a hard close never fires onClose, and a graceful one
+		// fires it once the socket is shut, for the driver that counts the socket till then.
 		if ch := n.take(args[0].Int64()); ch != nil {
 			ch.close(len(args) >= 2 && args[1].Int32() != 0)
 		}

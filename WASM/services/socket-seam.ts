@@ -9,7 +9,8 @@ export interface RawLink {
    *  TransportHost holds reads itself for adapters without platform backpressure. */
   setReadable?(enabled: boolean): void;
   onClose(cb: () => void): void;
-  /** `graceful` permits flushing queued writes. */
+  /** `graceful` permits flushing queued writes, and fires `onClose` once the link is gone;
+   *  TransportHost counts the link until then. A hard close never fires it. */
   close(graceful?: boolean): void;
   /** Bytes awaiting transmission, drained in send order. This is how
    *  `LinkOutboundOwner` learns what has drained; omit it only when nothing is retained

@@ -29,6 +29,8 @@ export class MessageChannel {
   private readonly pending: Uint8Array[] = [];
   private opened = false;
   protected dead = false;
+  /** Closed gracefully: onClose fires once the transport says it is gone. */
+  private lingering = false;
   private pendingBytes = 0;
 
   constructor(private readonly t: MessageTransport) {
@@ -69,9 +71,10 @@ export class MessageChannel {
   }
   onData(cb: (bytes: Uint8Array) => void): void { this.onMsg = cb; }
   onClose(cb: () => void): void { this.onCls = cb; }
-  close(_graceful = false): void {
+  close(graceful = false): void {
     if (this.dead) return;
     this.dead = true;
+    this.lingering = graceful;
     this.dropPending();
     // Both real transports drain their queued frames before going away, so a graceful
     // stop needs nothing extra here.
@@ -94,10 +97,14 @@ export class MessageChannel {
     this.dropPending();
   }
   /** The transport failed or closed: mark it dead and notify onClose once. `close()` sets
-   *  `dead` first, so a local close does not come through here, but a failure on a live
-   *  channel must reach onClose or the link is never removed. */
+   *  `dead` first, so a hard local close does not come through here, but a failure on a
+   *  live channel must reach onClose or the link is never removed. A graceful one is
+   *  reported here, once the transport is gone. */
   protected fail(): void {
-    if (this.dead) return;
+    if (this.dead) {
+      if (this.lingering) { this.lingering = false; this.onCls?.(); }
+      return;
+    }
     this.close();
     this.onCls?.();
   }

@@ -116,6 +116,8 @@ function wirePair({ addrA = "10.0.0.1", addrB = "10.0.0.2", tamper, destructive,
       this.inbound.length = 0;
       if (destructive && !graceful) this.inFlight = 0;
       queueMicrotask(() => this.peer.kill());
+      // A graceful close is reported once the socket is gone (socket-seam.ts).
+      if (graceful) queueMicrotask(() => this.cls?.());
     },
     // The far end going away: fires onClose, as a real channel's fail() does.
     kill() {

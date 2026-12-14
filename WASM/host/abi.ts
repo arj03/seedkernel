@@ -139,7 +139,8 @@ export interface PlatformNet {
   buffered(id: number): number;
   /** Allow the next read. */
   resume(id: number): void;
-  /** A local close; never fires `events.closed`. */
+  /** A local close. A hard one never fires `events.closed`; a graceful one fires it once
+   *  the socket is gone, which `closeGraceMs` bounds, and delivers nothing more. */
   close(id: number, graceful?: boolean): void;
   closeListeners(): void;
 }

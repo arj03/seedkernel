@@ -14,6 +14,7 @@ import {
   MAX_OUTBOUND_QUEUE_SLICES,
   MAX_UDP_HELD_BYTES,
   MAX_UDP_SOCKETS,
+  TCP_LINGER_MS,
   UDP_SOCKET_BUFFER_BYTES,
 } from "./net-limits.js";
 import { type LinkEvent } from "../host/domains.js";
@@ -240,6 +241,9 @@ export class TransportHost {
   private readonly opts: TransportHostOptions;
   /** Every live link, by the id the occupant names it with. */
   private readonly links = new Map<number, LinkOutboundOwner>;
+  /** Links the occupant closed gracefully, each with its backstop: one stays in `links`,
+   *  reading nothing, until its channel reports it gone. */
+  private readonly ending = new Map<LinkOutboundOwner, ReturnType<typeof setTimeout>>();
   /** The id each live channel is registered under, for an arrival's `via`. */
   private readonly idOf = new WeakMap<RawLink, number>();
   private nextLinkId = 1;
@@ -416,7 +420,7 @@ export class TransportHost {
       send: (linkId, bytes) => {
         if (!bound()) return 0;
         const link = this.links.get(linkId);
-        if (!link) return 0;
+        if (!link || this.ending.has(link)) return 0;
         try { return link.send(bytes); }
         catch {
           // A throwing backend may already have written part of the bytes (an RTC write
@@ -431,11 +435,19 @@ export class TransportHost {
       close: (linkId, graceful) => {
         if (!bound()) return;
         const link = this.links.get(linkId);
-        if (!link) return;
-        try { link.channel.close(graceful); } catch { /* already gone */ }
-        // Backends differ on whether a local close fires onClose (native does not), so the
-        // driver always raises the event itself on a later turn; a racing callback is a
-        // no-op.
+        if (!link || this.ending.has(link)) return;
+        try { link.channel.close(graceful); } catch { graceful = false; /* already gone */ }
+        if (graceful) {
+          // The socket lingers while what is queued flushes, so the link keeps its place
+          // under `maxRawLinks`, and the occupant hears `linkClosed`, once its channel says
+          // it is gone: an occupant that freed its own caps sooner would let a peer that never
+          // closes its side hold sockets past them. The platform bounds the linger; the
+          // backstop is for a channel that never says.
+          this.ending.set(link, setTimeout(() => this.dropLink(linkId, link), 2 * TCP_LINGER_MS));
+          return;
+        }
+        // A hard local close fires no onClose, so the driver raises the event itself on a
+        // later turn; a racing callback is a no-op.
         queueMicrotask(() => this.channelClosed(linkId, link));
       },
       udpBind: (port) => (bound() ? this.bind(port) : Promise.resolve(NO_SOCKET)),
@@ -569,12 +581,14 @@ export class TransportHost {
       this.releaseInboundRead(activeBytes);
       activeBytes = -1;
     };
+    /** Registered and not closing: a link the occupant closed reads nothing more. */
+    const live = () => this.links.get(linkId) === link && !this.ending.has(link);
     const failReadSide = () => {
       dropHeld();
       this.dropLink(linkId, link);
     };
     const resume = () => {
-      if (paused || this.links.get(linkId) !== link) return;
+      if (paused || !live()) return;
       try { channel.setReadable?.(true); }
       catch { failReadSide(); }
     };
@@ -584,7 +598,7 @@ export class TransportHost {
     const releaseRead = () => {
       releaseActive();
       for (;;) {
-        if (this.links.get(linkId) !== link) { dropHeld(); return; }
+        if (!live()) { dropHeld(); return; }
         if (paused) return;
         const next = held.shift();
         if (!next) break;
@@ -620,7 +634,7 @@ export class TransportHost {
     };
 
     channel.onData((bytes) => {
-      if (this.links.get(linkId) !== link) return;
+      if (!live()) return;
       // Only a platform-framed message can be this large; refuse it before it is copied.
       if (bytes.length > MAX_LINK_READ_BYTES) { failReadSide(); return; }
       // A pausable socket reads nothing more until it is resumed, so past the budget it waits
@@ -651,6 +665,8 @@ export class TransportHost {
   private channelClosed(linkId: number, link: LinkOutboundOwner): void {
     if (this.links.get(linkId) !== link) return;
     this.links.delete(linkId);
+    clearTimeout(this.ending.get(link));
+    this.ending.delete(link);
     link.releaseAll();
     const report = (ret: Uint8Array) => {
       const reason = dec.decode(ret.subarray(1));

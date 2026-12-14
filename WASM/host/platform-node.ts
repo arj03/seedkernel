@@ -90,23 +90,26 @@ export function nodePlatform(o: NodePlatformOptions = {}): Required<Platform> & 
 
   // ── sockets ────────────────────────────────────────────────────────────────
   const sockets = new Map<number, Socket>();
+  /** Sockets closed gracefully, still flushing: each is reported closed once it is gone. */
+  const lingering = new Map<number, Socket>();
   const servers: Server[] = [];
   let socketSeq = 0, localSeq = 0;
   let limits: { graceMs: number; events: NetDispatchers } | null = null;
 
   /** One socket under the ABI's rules: the first read may start at once and each later one
-   *  waits for `resume`, and only a close the host did not make is reported. */
+   *  waits for `resume`, and a close is reported unless the host made it hard. */
   function adopt(socket: Socket): number {
     const id = ++socketSeq;
     sockets.set(id, socket);
     socket.on("data", (chunk: Buffer) => {
+      // A lingering socket drops what it reads unpaused, so it sees the peer's FIN.
+      if (sockets.get(id) !== socket) return;
       socket.pause();
       limits!.events.deliver(id, new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength));
     });
     const gone = () => {
-      // A local close dropped the entry first, so it is not reported.
-      if (sockets.get(id) !== socket) return;
-      sockets.delete(id);
+      // A hard local close dropped the entry first, so it is not reported.
+      if (!sockets.delete(id) && !lingering.delete(id)) return;
       limits!.events.closed(id);
     };
     socket.on("close", gone);
@@ -156,16 +159,20 @@ export function nodePlatform(o: NodePlatformOptions = {}): Required<Platform> & 
     buffered: (id) => sockets.get(id)?.writableLength ?? 0,
     resume: (id) => { sockets.get(id)?.resume(); },
     close(id, graceful) {
-      const socket = sockets.get(id);
+      const socket = sockets.get(id) ?? lingering.get(id);
       if (!socket) return;
       sockets.delete(id);
+      lingering.delete(id);
       if (!graceful) {
         socket.destroy();
         return;
       }
       // end() flushes what is queued and sends FIN; the grace covers a peer that never
-      // closes its side.
+      // closes its side. Until it is gone the socket is reported open, so the driver
+      // counts it (services/link.ts). A paused socket never reads that FIN, so it reads on.
+      lingering.set(id, socket);
       socket.end();
+      socket.resume();
       platformSetTimeout(() => socket.destroy(), limits!.graceMs).unref();
     },
     closeListeners() {
@@ -177,8 +184,9 @@ export function nodePlatform(o: NodePlatformOptions = {}): Required<Platform> & 
   return {
     bridge, fs: nodeRawFiles, net, udp,
     teardown() {
-      for (const socket of sockets.values()) socket.destroy();
+      for (const socket of [...sockets.values(), ...lingering.values()]) socket.destroy();
       sockets.clear();
+      lingering.clear();
       for (const server of servers.splice(0)) server.close();
       udp.closeAll();
       web.teardown();

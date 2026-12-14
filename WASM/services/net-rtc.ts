@@ -191,12 +191,15 @@ class RtcNegotiation implements RawLink {
   onData(cb: (bytes: Uint8Array) => void): void { this.onMsg = cb; }
   onClose(cb: () => void): void { this.onCls = cb; }
 
-  close(): void {
+  /** Nothing lingers once the connection is closed, so a graceful close is reported on the
+   *  next turn (socket-seam.ts). */
+  close(graceful = false): void {
     if (this.dead) return;
     this.dead = true;
     this.data.end();
     try { this.pc.close(); } catch { /* already closed */ }
     this.onGone(this);
+    if (graceful) queueMicrotask(() => this.onCls?.());
   }
 
   /** The platform ended it: close both links and tell the driver about this one. */

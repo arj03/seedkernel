@@ -212,4 +212,40 @@ console.log("\nTest: a socket that never speaks is failed; one that has spoken m
   await new Promise((resolve) => server.close(resolve));
 }
 
+// A graceful close is reported once the socket is gone, and the driver counts the link
+// until then, so it must not wait out the linger. Closed from a read, the socket is paused
+// (nothing resumes it), and the peer writes after the close: a lingering socket left paused
+// never reads the peer's FIN and is only gone when the linger destroys it.
+console.log("\nTest: a graceful close from a paused read is reported once the peer hangs up");
+{
+  const { tcpChannels } = await imp("build/host/platform.js");
+  const { nodePlatform } = await imp("build/host/platform-node.js");
+  const { TCP_LINGER_MS } = await imp("build/services/net-limits.js");
+  const tcp = tcpChannels(nodePlatform().net);
+  let peer;
+  let flushed = "";
+  const server = createServer((s) => {
+    s.on("error", () => {});
+    s.on("data", (b) => { flushed += b; });
+    peer = s;
+  });
+  await new Promise((resolve) => server.listen(0, HOST, resolve));
+  const link = tcp.connect(`tcp://${HOST}:${server.address().port}`);
+  let closedAt = 0;
+  link.onClose(() => { closedAt = Date.now(); });
+  const read = new Promise((resolve) => link.onData(resolve));
+  while (!peer) await new Promise((r) => setTimeout(r, 5));
+  peer.write("hi");
+  await read;
+  link.send(new TextEncoder().encode("bye"));
+  link.close(true);
+  const start = Date.now();
+  peer.write("late");
+  while (!closedAt && Date.now() - start < TCP_LINGER_MS + 1000) await new Promise((r) => setTimeout(r, 10));
+  assert(flushed === "bye", "a graceful close flushed what was queued");
+  assert(closedAt > 0, "a graceful close fired onClose");
+  assert(closedAt - start < TCP_LINGER_MS / 2, `a graceful close was reported without waiting out the linger (${closedAt - start} ms)`);
+  await new Promise((resolve) => server.close(resolve));
+}
+
 summary("transport TCP smoke");
