@@ -180,8 +180,9 @@ func (c *sockChannel) terminate(flush, notify bool) {
 	}
 	c.dead = true
 	c.lingering = flush && c.conn != nil
-	// Nothing connected has nothing to flush, so it is gone now.
-	notify = notify || (flush && c.conn == nil)
+	// Nothing connected has nothing to flush, so it is gone now. A close runs on the loop
+	// goroutine, whose own queue onClose posts to, so it is told from another.
+	gone := flush && c.conn == nil
 	// Before connect no writer will start, so nothing flushes.
 	if !flush || c.conn == nil {
 		c.queue, c.queued = nil, 0
@@ -205,6 +206,8 @@ func (c *sockChannel) terminate(flush, notify bool) {
 	give(c.copied)
 	if notify {
 		c.onClose()
+	} else if gone {
+		go c.onClose()
 	}
 }
 
