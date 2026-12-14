@@ -23,8 +23,12 @@ class Router {
 
   linkCount(peerId) { return this.pools.get(peerId)?.links.length ?? 0; }
   hasDirect(peerId) { return (this.pools.get(peerId)?.direct ?? 0) > 0; }
-  /** Whether the peer routes, and only through relays. */
-  relayedOnly(peerId) { return this.pools.get(peerId)?.direct === 0; }
+  /** Whether the peer is reached only through relays: it routes through relays alone, or
+   *  routes nowhere yet and its address is a relay's, so its first link will be relayed. */
+  relayedOnly(peerId) {
+    const pool = this.pools.get(peerId);
+    return pool ? pool.direct === 0 : core.addrs.get(peerId)?.dest.startsWith(RELAY_SCHEME) === true;
+  }
   /** The origin of the relay a peer's relayed link runs through, "" for none. */
   relayOf(peerId) { return this.pools.get(peerId)?.links.find((l) => l.relay)?.relay ?? ""; }
 

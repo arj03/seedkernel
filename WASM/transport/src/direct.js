@@ -124,13 +124,13 @@ class Direct {
    *  instead of growing the queue. */
   receive(peer, tag, body) {
     let q = this.signals.get(peer);
-    if (!q) this.signals.set(peer, q = { tail: Promise.resolve(), weight: 0 });
     const w = body.length + SIGNAL_WEIGHT;
-    if (q.weight + w > MAX_QUEUED_SIGNAL_WEIGHT) {
+    if ((q ? q.weight : 0) + w > MAX_QUEUED_SIGNAL_WEIGHT) {
       const e = this.byPeer.get(peer);
       if (e) this.drop(e);
       return;
     }
+    if (!q) this.signals.set(peer, q = { tail: Promise.resolve(), weight: 0 });
     q.weight += w;
     q.tail = q.tail.then(() => this.onSignal(peer, tag, body)).catch(() => {}).then(() => {
       q.weight -= w;

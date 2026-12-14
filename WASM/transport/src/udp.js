@@ -63,8 +63,12 @@ const QUIC_FIXED_BIT = 0x40;
 const SEED = 32;
 /** A probe or its ack: the type, its sender's value, then the challenge (the header). */
 const PROBE_BYTES = 1 + 8 + 8;
-/** How often every candidate is probed until one answers. */
-const PROBE_MS = 50;
+/** How often every candidate is probed until one answers: each `PROBE_MS` while the plain
+ *  punch has its time (`BIRTHDAY_AFTER_MS`) and while a spray runs, then twice as long each
+ *  round, up to `PROBE_MAX_MS`. The peer names the addresses, so one that never answers
+ *  draws a few dozen probes, not twenty a second for the whole negotiation. A candidate
+ *  admitted late starts the backoff over. */
+const PROBE_MS = 50, PROBE_MAX_MS = 1600;
 /** The most of a peer's candidates probed. The peer names them, so without a cap it could
  *  aim this node's probes at any number of addresses. */
 const MAX_PEER_CANDIDATES = 16;
@@ -458,8 +462,10 @@ class UdpNegotiation {
     /** Whether the punch is over: this end has its path, and its connection on it. */
     this.path = false;
     this.quic = null;
-    /** The next probe round, and the rounds sent; the next STUN retry, and those left. */
+    /** The next probe round, the wait before the one after, and the rounds sent; the next
+     *  STUN retry, and those left. */
     this.roundAt = Infinity;
+    this.gap = PROBE_MS;
     this.rounds = 0;
     this.stunAt = Infinity;
     this.stunTries = STUN_TRIES;
@@ -544,13 +550,16 @@ class UdpNegotiation {
   /** Two STUN servers saw this socket at one address: its NAT keeps one port for all. */
   easy() { return this.mapped.length >= 2 && !this.hard(); }
 
-  /** Start the probe rounds, once there is someone to probe. */
+  /** Start the probe rounds once there is someone to probe, or bring the next one forward
+   *  and start the backoff over for a candidate admitted since. */
   probe() {
-    if (this.dead || this.path || this.roundAt < Infinity || this.peerCandidates.length === 0) return;
-    this.round();
+    if (this.dead || this.path || this.peerCandidates.length === 0) return;
+    this.gap = PROBE_MS;
+    if (this.roundAt === Infinity) this.round();
+    else this.roundAt = Math.min(this.roundAt, dueIn(PROBE_MS));
   }
 
-  /** Probe every candidate the peer has, a round each `PROBE_MS` until a path is found, and
+  /** Probe every candidate the peer has, a round each `gap` until a path is found, and
    *  once spraying, random ports at a hard peer's addresses too (the header). */
   round() {
     this.roundAt = Infinity;
@@ -563,7 +572,9 @@ class UdpNegotiation {
       this.sprayed += SPRAY_EACH * this.peerHard.length;
     }
     if (++this.rounds * PROBE_MS === BIRTHDAY_AFTER_MS) this.birthday();
-    this.roundAt = dueIn(PROBE_MS);
+    const fast = this.rounds * PROBE_MS < BIRTHDAY_AFTER_MS || (this.spraying && this.sprayed < SPRAY_MAX);
+    this.gap = fast ? PROBE_MS : Math.min(2 * this.gap, PROBE_MAX_MS);
+    this.roundAt = dueIn(this.gap);
   }
 
   /** Once the plain punch has had its time, a hard end facing an easy one opens its
@@ -589,6 +600,8 @@ class UdpNegotiation {
       if (got === BIRTHDAY_SOCKETS) {
         this.reservedExtra = got;
         this.spraying = true;
+        // Started between rounds (a late STUN answer or `host:*`), it skips the backoff's wait.
+        if (this.roundAt < Infinity) this.roundAt = Math.min(this.roundAt, dueIn(PROBE_MS));
       } else {
         udp.freeSockets(got);
       }

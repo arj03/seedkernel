@@ -206,10 +206,12 @@ function channelIdentityMessage(root, th, id) {
 
 // ── calling out: the link ops ─────────────────────────────────────────────────
 
-/** Open a link to an opaque destination string. Link id 0 means no route. The
- *  destination selects the codec (§12.1). */
+/** Open a link to an opaque destination string. Link id 0 means no route, as does a call
+ *  the host refused (the host-call budget), so no caller is left holding a half-built link.
+ *  The destination selects the codec (§12.1). */
 async function netLinkOpen(dest) {
-  const r = await host.call(N_LINK_OPEN, utf8Encode(dest));
+  let r;
+  try { r = await host.call(N_LINK_OPEN, utf8Encode(dest)); } catch { return { linkId: 0, stream: false }; }
   return { linkId: readU32BE(r, 0), stream: r[4] === 1 };
 }
 /** Resolves once the host has accepted `bytes`, then `tail` if given. */
