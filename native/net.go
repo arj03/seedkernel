@@ -33,6 +33,7 @@ type netHost struct {
 	nextID    int64
 	nextLocal int // local listeners key below zero
 	listeners []net.Listener
+	closed    bool // torn down with its realm: a socket accepted since is closed
 
 	// Installed by host/platform.ts before any socket opens.
 	closeGrace time.Duration
@@ -209,6 +210,11 @@ func (n *netHost) serve(ln net.Listener, bound int) {
 				remoteAddr = a.IP.String()
 			}
 			n.mu.Lock()
+			if n.closed {
+				n.mu.Unlock()
+				conn.Close()
+				return
+			}
 			n.nextID++
 			id := n.nextID
 			ch := newInboundChannel(conn, n.onMsg(id), n.onClose(id), n.closeGrace)
@@ -238,6 +244,7 @@ func (n *netHost) closeListeners() {
 func (n *netHost) close() {
 	n.closeListeners()
 	n.mu.Lock()
+	n.closed = true
 	chans := n.chans
 	n.chans = map[int64]*sockChannel{}
 	n.mu.Unlock()

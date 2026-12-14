@@ -100,6 +100,7 @@ func shutdown() {
 	}
 	engines = map[int64]*engineInstance{}
 	if qrt != nil {
+		close(el.done)
 		qrt.Close()
 		qrt, qc, el = nil, nil, nil
 	}

@@ -20,6 +20,9 @@ type eventLoop struct {
 	nextID  int64
 	tasks   chan func()
 	stopped bool
+	// done closes when the loop's boot is torn down (main.go shutdown), so a goroutine
+	// still posting gives up rather than wait on a loop that never runs again.
+	done    chan struct{}
 
 	// onSettle is the in-flight await's result sink, which __settle routes into.
 	onSettle func(fulfilled bool, value qjs.Value)
@@ -58,7 +61,7 @@ func (h *timerHeap) Pop() any {
 
 // newEventLoop binds a loop to a QuickJS context and installs setTimeout/clearTimeout.
 func newEventLoop(c *qjs.Context) *eventLoop {
-	el := &eventLoop{c: c, byID: map[int64]*jsTimer{}, tasks: make(chan func(), 256), stepTimer: time.NewTimer(0)}
+	el := &eventLoop{c: c, byID: map[int64]*jsTimer{}, tasks: make(chan func(), 256), done: make(chan struct{}), stepTimer: time.NewTimer(0)}
 	el.stepTimer.Stop()
 	el.install()
 	return el
@@ -105,8 +108,14 @@ func (el *eventLoop) install() {
 	// queueMicrotask and performance.now are the engine's own.
 }
 
-// post hands a closure to the loop goroutine. Safe to call from any goroutine.
-func (el *eventLoop) post(fn func()) { el.tasks <- fn }
+// post hands a closure to the loop goroutine, or drops it once the loop's boot is torn
+// down. Safe to call from any goroutine.
+func (el *eventLoop) post(fn func()) {
+	select {
+	case el.tasks <- fn:
+	case <-el.done:
+	}
+}
 
 // dispatch calls a retained JS callback and frees its result and `args`. A throw is the
 // callback's own failure, so it is logged under `who`, not returned.

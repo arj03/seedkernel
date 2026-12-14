@@ -194,3 +194,21 @@ func TestLoopTaskRunsDuringZeroDelayTimers(t *testing.T) {
 		t.Fatalf("task starved behind %d zero-delay timer fires", fires)
 	}
 }
+
+// TestPostAfterShutdownReturns: once a boot is torn down (done closed), a goroutine posting
+// into its loop's full queue gives up rather than block on a loop that never runs again.
+func TestPostAfterShutdownReturns(t *testing.T) {
+	l := &eventLoop{tasks: make(chan func(), 1), done: make(chan struct{})}
+	l.post(func() {}) // the queue is full
+	close(l.done)
+	posted := make(chan struct{})
+	go func() {
+		l.post(func() {})
+		close(posted)
+	}()
+	select {
+	case <-posted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("post blocked on a torn-down loop")
+	}
+}
