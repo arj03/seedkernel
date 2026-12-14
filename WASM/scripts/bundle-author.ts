@@ -1,5 +1,5 @@
-// Offline app-bundle authoring (§12.4). A running host imports only bundle.ts, which cannot
-// sign or pack; this module reuses the verifier's manifest validation so an author cannot
+// Offline app-bundle authoring (§12.4). A running host imports only bundle.ts, which packs
+// no envelope; this module reuses the verifier's manifest validation so an author cannot
 // sign what install would refuse.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -16,7 +16,10 @@ import type { Keypair } from "../host/subkeys.js";
 import { HOST_PART_NAMES, type HostManifest, type HostParts } from "../host/host-blob.js";
 import {
   hybridAuthorId,
-  envelopeSigningInput,
+  envelopeContext,
+  genesisHash,
+  hybridSign,
+  type HybridKeys,
   validateManifest,
   type BundleGuest,
   type BundleManifest,
@@ -30,13 +33,6 @@ export interface ManifestCrypto extends ManifestVerifier {
   crypto_sign_detached(message: Uint8Array, sk: Uint8Array): Uint8Array;
   /** The PQ half of the signature. */
   ml_dsa65_sign_detached(message: Uint8Array, sk: Uint8Array): Uint8Array;
-}
-
-/** An author's key set (§12.4). Both keys together are the identity (`hybridAuthorId`).
- *  Only names whose shape depends on the suite carry "hybrid". */
-export interface HybridAuthorKeys {
-  ed: Keypair;
-  mlDsa: Keypair;
 }
 
 /** What deriving an author's key set needs: the two keygens and the hash between them. */
@@ -53,7 +49,7 @@ export function encodeManifest(m: BundleManifest): Uint8Array {
 }
 
 /** Author key set from one 32-byte seed (§16.1). Pass the seed, not libsodium's 64-byte sk. */
-export function hybridAuthorKeysFromSeed(sodium: AuthorSeedCrypto, seed: Uint8Array): HybridAuthorKeys {
+export function hybridAuthorKeysFromSeed(sodium: AuthorSeedCrypto, seed: Uint8Array): HybridKeys {
   if (seed.length !== 32) {
     throw new Error(`bundle: an author seed is 32 bytes, got ${seed.length}` +
             " (holding libsodium's 64-byte secret key? pass sk.slice(0, 32))");
@@ -68,7 +64,7 @@ export function hybridAuthorKeysFromSeed(sodium: AuthorSeedCrypto, seed: Uint8Ar
 /** A build script's author: the host's crypto over the package's wasm, and the key set from
  *  `--key <hex seed>` in `argv`, else from `keyFile` under `root`, which the first build
  *  writes, so each clone has its own author (§12.5). Both halves derive from the seed. */
-export function buildAuthor(root: string, keyFile: string, argv: string[]): { sodium: HostSodium; keys: HybridAuthorKeys } {
+export function buildAuthor(root: string, keyFile: string, argv: string[]): { sodium: HostSodium; keys: HybridKeys } {
   const sodium = engineSodium(syncWebEngine, readFileSync(join(root, "browser", "libsodium.wasm")),
     readFileSync(join(root, "browser", "mldsa65.wasm")), randomBytes, nodeSymmetric);
   const flag = argv.indexOf("--key");
@@ -100,26 +96,21 @@ export function encodeBundleBody(m: BundleManifest, guest: Uint8Array, modules: 
 }
 
 /** Sign a body under `domain` as a suite 0x02 envelope. */
-function signEnvelope(sodium: ManifestCrypto, keys: HybridAuthorKeys, domain: Uint8Array,
+function signEnvelope(sodium: ManifestCrypto, keys: HybridKeys, domain: Uint8Array,
   body: Uint8Array): Uint8Array {
-  const pre = envelopeSigningInput(sodium, domain, keys.ed.publicKey, keys.mlDsa.publicKey, body);
-  const edSig = sodium.crypto_sign_detached(pre, keys.ed.privateKey);
-  const mlSig = sodium.ml_dsa65_sign_detached(pre, keys.mlDsa.privateKey);
-  return concatBytes([
-    Uint8Array.of(SUITE_MANIFEST_HYBRID_PQ), keys.ed.publicKey, keys.mlDsa.publicKey,
-    edSig, mlSig, body,
-  ]);
+  const sig = hybridSign(sodium, keys, envelopeContext(domain), genesisHash(sodium, body));
+  return concatBytes([Uint8Array.of(SUITE_MANIFEST_HYBRID_PQ), keys.ed.publicKey, keys.mlDsa.publicKey, sig, body]);
 }
 
 /** Sign the whole bundle. A low-level writer used by authorBundle and by tests; it does
  *  not validate, so tests can sign malformed manifests and body layouts. */
-export function signBundle(sodium: ManifestCrypto, keys: HybridAuthorKeys, m: BundleManifest,
+export function signBundle(sodium: ManifestCrypto, keys: HybridKeys, m: BundleManifest,
   guest: Uint8Array, modules: Uint8Array[]): Uint8Array {
   return signEnvelope(sodium, keys, DOMAIN_MANIFEST, encodeBundleBody(m, guest, modules));
 }
 
 /** Sign a host blob (host-blob.ts). */
-export function signHostBlob(sodium: ManifestCrypto, keys: HybridAuthorKeys, manifest: HostManifest,
+export function signHostBlob(sodium: ManifestCrypto, keys: HybridKeys, manifest: HostManifest,
   parts: HostParts): Uint8Array {
   return signEnvelope(sodium, keys, DOMAIN_HOST,
     encodeParts([enc.encode(JSON.stringify(manifest)), ...HOST_PART_NAMES.map((n) => parts[n])]));
@@ -149,7 +140,7 @@ export interface AuthoredBundle {
 }
 
 /** Assemble, validate with the verifier's checks, and sign the entire bundle. */
-export function authorBundle(sodium: ManifestCrypto, keys: HybridAuthorKeys, input: UnsignedBundle): AuthoredBundle {
+export function authorBundle(sodium: ManifestCrypto, keys: HybridKeys, input: UnsignedBundle): AuthoredBundle {
   const modules: BundleModule[] = input.modules.map(({ name }) => ({ name }));
   const guestBytes = enc.encode(stripComments(input.guestSource));
   const guest: BundleGuest = {

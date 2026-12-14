@@ -1,6 +1,7 @@
 // App bundle format (§12.4): one signed body, manifest + guest + modules in manifest order.
 import { concatBytes, toHex, fromHex, isHex64, isRecord, enc, dec, errMessage, readU32BE, u8, type Bytes, type JsonValue, type JsonObject } from "./util.js";
 import { DOMAIN_MANIFEST, DOMAIN_MANIFEST_AUTHOR, SUITE_MANIFEST_HYBRID_PQ, HOST_SERVICES, isService, isHostNamespace } from "./domains.js";
+import type { Keypair } from "./subkeys.js";
 import { checkModuleLimits, moduleFootprintBytes, DEFAULT_MAX_BUNDLE_MODULES, DEFAULT_MAX_MODULE_MEMORY_BYTES } from "./wasm-limits.js";
 export type { JsonValue, JsonObject };
 
@@ -47,10 +48,18 @@ export interface ManifestVerifier {
   ml_dsa65_verify_detached(sig: Uint8Array, message: Uint8Array, pk: Uint8Array): boolean;
 }
 
-/** The public keys that signed a manifest; always both. */
-export interface ManifestAuthorKeys {
+/** A hybrid public key (§14.1): a bundle author's, or the node's (`identity/hybrid-key`);
+ *  always both. */
+export interface HybridPublicKeys {
   ed: Uint8Array;
   mlDsa: Uint8Array;
+}
+
+/** A hybrid key set: a bundle author's (§12.4), or the node's identity and its ML-DSA-65
+ *  half (§12.2). Both keys together are the identity. */
+export interface HybridKeys {
+  ed: Keypair;
+  mlDsa: Keypair;
 }
 
 /** Per-`(author, app)` freshness marks (§12.4), each label's owner (§12.5) and revoked
@@ -93,7 +102,7 @@ export interface VerifiedBundle {
   /** The author's 32-byte id (`hybridAuthorId`). */
   author: Uint8Array;
   /** The public keys that signed, for a consent prompt. */
-  authorKeys: ManifestAuthorKeys;
+  authorKeys: HybridPublicKeys;
   manifest: BundleManifest;
   /** Every module's verified bytes, in manifest order. */
   modules: {
@@ -155,11 +164,34 @@ const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
  *  convention (`_net`), not a reservation. */
 const CLAIM_RE = /^[A-Za-z0-9_][A-Za-z0-9._/-]{0,63}$/;
 
-/** Both keys sign `domain ‖ suite ‖ keys ‖ SHA-256(body)`: `DOMAIN_manifest` for an app
- *  bundle, `DOMAIN_host` for a host blob. */
-export function envelopeSigningInput(sodium: Pick<ManifestVerifier, "sha256">, domain: Uint8Array,
-  edPk: Uint8Array, mlDsaPk: Uint8Array, body: Uint8Array): Uint8Array {
-  return concatBytes([domain, Uint8Array.of(SUITE_MANIFEST_HYBRID_PQ), edPk, mlDsaPk, genesisHash(sodium, body)]);
+/** Both halves of a hybrid signature sign `ctx ‖ edPk ‖ mlPk ‖ msg`. Naming both keys binds
+ *  the halves to each other, so neither pairs with a signature under another key. Answers
+ *  `[ed sig 64][ml sig 3309]`. */
+export function hybridSign(sodium: {
+  crypto_sign_detached(message: Uint8Array, sk: Uint8Array): Uint8Array;
+  ml_dsa65_sign_detached(message: Uint8Array, sk: Uint8Array): Uint8Array;
+}, keys: HybridKeys, ctx: Uint8Array, msg: Uint8Array): Uint8Array {
+  const pre = concatBytes([ctx, keys.ed.publicKey, keys.mlDsa.publicKey, msg]);
+  return concatBytes([
+    sodium.crypto_sign_detached(pre, keys.ed.privateKey),
+    sodium.ml_dsa65_sign_detached(pre, keys.mlDsa.privateKey),
+  ]);
+}
+
+/** Whether a `hybridSign` signature verifies. Both halves are checked whatever the first
+ *  says, so neither alone decides; a key or signature of the wrong width is invalid. */
+export function hybridVerify(sodium: Omit<ManifestVerifier, "sha256">, pk: HybridPublicKeys,
+  sig: Uint8Array, ctx: Uint8Array, msg: Uint8Array): boolean {
+  const pre = concatBytes([ctx, pk.ed, pk.mlDsa, msg]);
+  const ed = sodium.crypto_sign_verify_detached(sig.subarray(0, 64), pre, pk.ed);
+  const ml = sodium.ml_dsa65_verify_detached(sig.subarray(64), pre, pk.mlDsa);
+  return ed && ml;
+}
+
+/** An envelope's `hybridSign` context, over `SHA-256(body)`: `DOMAIN_manifest` for an app
+ *  bundle, `DOMAIN_host` for a host blob, then the suite. */
+export function envelopeContext(domain: Uint8Array): Uint8Array {
+  return concatBytes([domain, Uint8Array.of(SUITE_MANIFEST_HYBRID_PQ)]);
 }
 
 /** Author id: `genesisHash(DOMAIN_manifest_author ‖ suite ‖ edPk ‖ mlDsaPk)`. */
@@ -236,7 +268,7 @@ export function validateManifest(manifest: unknown): asserts manifest is BundleM
 /** What an authenticated envelope carries: its author and the signed body. */
 export interface VerifiedEnvelope {
   author: Uint8Array;
-  authorKeys: ManifestAuthorKeys;
+  authorKeys: HybridPublicKeys;
   body: Uint8Array;
 }
 
@@ -252,12 +284,10 @@ export function verifyEnvelope(sodium: ManifestVerifier, env: Uint8Array, domain
   // Buffer's slice() aliases.
   const edPk = new Uint8Array(env.subarray(OFF_ED_PK, OFF_ML_PK));
   const mlPk = new Uint8Array(env.subarray(OFF_ML_PK, OFF_ED_SIG));
-  const edSig = env.slice(OFF_ED_SIG, OFF_ML_SIG);
-  const mlSig = env.slice(OFF_ML_SIG, OFF_BODY);
-  const pre = envelopeSigningInput(sodium, domain, edPk, mlPk, body);
-  // Always check both, so a broken half rejects valid ones instead of admitting forged ones.
-  if (!sodium.crypto_sign_verify_detached(edSig, pre, edPk)) throw new Error(`${what}: signature invalid`);
-  if (!sodium.ml_dsa65_verify_detached(mlSig, pre, mlPk)) throw new Error(`${what}: signature invalid`);
+  const sig = env.subarray(OFF_ED_SIG, OFF_BODY);
+  if (!hybridVerify(sodium, { ed: edPk, mlDsa: mlPk }, sig, envelopeContext(domain), genesisHash(sodium, body))) {
+    throw new Error(`${what}: signature invalid`);
+  }
   return { author: hybridAuthorId(sodium, edPk, mlPk), authorKeys: { ed: edPk, mlDsa: mlPk }, body };
 }
 

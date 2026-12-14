@@ -5,6 +5,7 @@
 import { concatBytes, enc, EMPTY, ONE, ZERO } from "../host/util.js";
 import { DOMAIN_GUEST, DOMAIN_HYBRID, DOMAIN_LINK_SCOPE } from "../host/domains.js";
 import { ML_DSA65_PK_LEN, ML_DSA65_SIG_LEN, type MlDsa65Signer } from "../host/pq.js";
+import { hybridSign, hybridVerify } from "../host/bundle.js";
 import { deriveHybridKey, type Keypair } from "../host/subkeys.js";
 import type { SeamCrypto, ServiceHandlers } from "../host/guest-seam.js";
 
@@ -75,52 +76,15 @@ export const HYBRID_SIG_LEN = 64 + ML_DSA65_SIG_LEN;
  *  ML-DSA-65 one. */
 export const HYBRID_PK_LEN = 32 + ML_DSA65_PK_LEN;
 
-/** Hybrid sign and verify under one scope (§12.2). Both halves sign
- *  `DOMAIN_hybrid ‖ domain ‖ scope ‖ ed_pk ‖ ml_pk ‖ msg`: the leading prefix keeps either
- *  half from passing as a plain scoped signature, and naming both keys binds the halves to
- *  each other, so neither can be paired with a signature under another key. */
-function hybridSigner(sodium: IdentityCrypto, scope: SignScope, hybridKey: () => Keypair): {
-  /** `[ed pk 32][ml pk 1952]`. */
-  publicKey(): Uint8Array;
-  sign(msg: Uint8Array): Uint8Array;
-  /** False on a bad signature in either half, and on a key or signature of the wrong
-   *  shape. */
-  verify(pk: Uint8Array, sig: Uint8Array, msg: Uint8Array): boolean;
-} {
-  const input = (pk: Uint8Array, msg: Uint8Array) => concatBytes([DOMAIN_HYBRID, scope.domain, scope.scope, pk, msg]);
-  const publicKey = () => concatBytes([scope.key.publicKey, hybridKey().publicKey]);
-  return {
-    publicKey,
-    sign(msg) {
-      const pre = input(publicKey(), msg);
-      return concatBytes([
-        sodium.crypto_sign_detached(pre, scope.key.privateKey),
-        sodium.ml_dsa65_sign_detached(pre, hybridKey().privateKey),
-      ]);
-    },
-    verify(pk, sig, msg) {
-      if (pk.length !== HYBRID_PK_LEN || sig.length !== HYBRID_SIG_LEN) return false;
-      const pre = input(pk, msg);
-      let ed: boolean;
-      try {
-        ed = sodium.crypto_sign_verify_detached(sig.subarray(0, 64), pre, pk.subarray(0, 32));
-      } catch {
-        ed = false;
-      }
-      // Both halves are checked whatever the first said, so neither one alone decides.
-      const ml = sodium.ml_dsa65_verify_detached(sig.subarray(64), pre, pk.subarray(32));
-      return ed && ml;
-    },
-  };
-}
-
 /** The `identity` handlers for one slot, signing under its scope. `hybridKey` answers the
  *  node's ML-DSA-65 key; a node passes one shared, lazily derived key to every slot, so the
  *  key is made once, and only if some slot asks for it. */
 export function identityService(sodium: IdentityCrypto, scope: SignScope,
   hybridKey: () => Keypair = lazyHybridKey(sodium, scope.key)): ServiceHandlers<"identity"> {
   const signer = scopedSigner(sodium, scope);
-  const hybrid = hybridSigner(sodium, scope, hybridKey);
+  // The hybrid calls sign under `DOMAIN_hybrid` before the slot's own prefix and scope, so
+  // neither half of a hybrid signature passes as a plain one, nor a plain one as a half.
+  const ctx = concatBytes([DOMAIN_HYBRID, scope.domain, scope.scope]);
   return {
     "identity/sign": (payload) => signer.sign(payload),
     // [pk 32][sig 64][msg ...] -> [ok u8]. Too short for the prefix throws; an empty msg
@@ -130,7 +94,7 @@ export function identityService(sodium: IdentityCrypto, scope: SignScope,
       return signer.verify(payload.subarray(0, 32), payload.subarray(32, 96), payload.subarray(96)) ? ONE : ZERO;
     },
     // [msg ...] -> [ed sig 64][ml sig 3309].
-    "identity/sign-hybrid": (payload) => hybrid.sign(payload),
+    "identity/sign-hybrid": (payload) => hybridSign(sodium, { ed: scope.key, mlDsa: hybridKey() }, ctx, payload),
     // [ed pk 32][ml pk 1952][ed sig 64][ml sig 3309][msg ...] -> [ok u8]. Too short for
     // the prefix throws; an empty msg is valid.
     "identity/verify-hybrid": (payload) => {
@@ -138,11 +102,11 @@ export function identityService(sodium: IdentityCrypto, scope: SignScope,
       if (payload.length < head) {
         throw new Error("identity: identity/verify-hybrid takes [ed pk 32][ml pk 1952][ed sig 64][ml sig 3309][msg ..]");
       }
-      const pk = payload.subarray(0, HYBRID_PK_LEN), sig = payload.subarray(HYBRID_PK_LEN, head);
-      return hybrid.verify(pk, sig, payload.subarray(head)) ? ONE : ZERO;
+      const pk = { ed: payload.subarray(0, 32), mlDsa: payload.subarray(32, HYBRID_PK_LEN) };
+      return hybridVerify(sodium, pk, payload.subarray(HYBRID_PK_LEN, head), ctx, payload.subarray(head)) ? ONE : ZERO;
     },
     // (empty) -> [ed pk 32][ml pk 1952].
-    "identity/hybrid-key": () => hybrid.publicKey(),
+    "identity/hybrid-key": () => concatBytes([scope.key.publicKey, hybridKey().publicKey]),
   };
 }
 
