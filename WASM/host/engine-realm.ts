@@ -69,7 +69,8 @@ interface InvocationBudget extends Spend {
   wallDeadline: number;
   /** Who awaits this invocation's answer, until it is settled. */
   answer?: Answer;
-  /** The guest answered it itself, rather than its deadline or a failure settling it. */
+  /** The guest answered it itself, rather than its deadline or a failure settling it, or
+   *  it is a new turn after such an answer. */
   answered: boolean;
   /** Fails this invocation while its answer is pending, answering whether it was. */
   reject?: (err: Error) => boolean;
@@ -104,7 +105,7 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
 
     // The invocation whose code holds the thread, or last did.
     let active: InvocationBudget;
-    const create = (deadlineMs = configuredMs): InvocationBudget => {
+    const create = (deadlineMs = configuredMs, answered = false): InvocationBudget => {
       if (deadlineMs !== Infinity && (!Number.isFinite(deadlineMs) || deadlineMs < 0)) {
         throw new Error("guest: invalid invocation handoff deadline");
       }
@@ -112,7 +113,7 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
         budgetMs: Math.min(configuredMs, deadlineMs),
         wallDeadline: deadlineMs === Infinity ? Infinity : monotonicMs() + deadlineMs,
         consumedMs: 0,
-        answered: false,
+        answered,
       };
     };
 
@@ -182,7 +183,7 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
     const settle = (callId: number, bytes: Uint8Array | null, error: unknown,
       budget: CallBudget, made: InvocationBudget): void => {
       if (!alive) return;
-      const under = opts.ownTurns && made.answered ? create() : made;
+      const under = opts.ownTurns && made.answered ? create(configuredMs, true) : made;
       causalContext.run(budget.causalClock, () => {
         try {
           const len = bytes ? stage(bytes, true) : stage(enc.encode(errMessage(error)));

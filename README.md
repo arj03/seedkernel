@@ -118,7 +118,7 @@ Native and Node:
 | Component | Size |
 |---|---|
 | **Host blob** (`build/host.skb`), which the native and Node loaders run | 1.51 MiB |
-| of which the host script (`build/host.js`) | 240 KiB |
+| of which the host script (`build/host.js`) | 241 KiB |
 | of which `qjs.wasm`, the realm engine, built for size | 635 KiB |
 | of which `libsodium.wasm` | 278 KiB |
 | of which `mldsa65.wasm` | 16 KiB |

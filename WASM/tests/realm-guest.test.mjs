@@ -1225,6 +1225,41 @@ async function testOwnTurnsResumeAsNewTurns() {
   console.log("  OK\n");
 }
 
+async function testOwnTurnsAnswerChainKeepsFreshTurns() {
+  console.log("Test: each host-call continuation after an ownTurns invocation answers resumes as a new turn (§12.3)");
+
+  // The invocation answers at once and leaves a chain of 30 ms calls behind it. Six calls
+  // overrun the realm's 100 ms turn three times over; each continuation after the answer
+  // must still get its own 100 ms turn rather than spend the first fresh one on the chain.
+  const seen = [];
+  const realm = await hostRealm({
+    source: `async function chain(tag) {
+      for (let i = 0; i < 6; i++) await host.call("step", tag);
+      await host.call("done", tag);
+    }
+    function onHost(tag) {
+      chain(tag).catch(() => {});
+      return tag;
+    }`,
+    deadlineMs: 100,
+    ownTurns: true,
+    hostCall: (name, tag) => {
+      seen.push(name);
+      return new Promise((resolve) => setTimeout(() => resolve(tag), 30));
+    },
+  });
+  try {
+    await realm.call(Uint8Array.of(1));
+    for (let waited = 0; !seen.includes("done") && waited < 1500; waited += 10) await sleep(10);
+    assert(seen.filter((n) => n === "step").length === 6 && seen.includes("done"),
+      `every continuation must get a fresh turn (${seen.join(",")})`);
+  } finally {
+    realm.dispose();
+  }
+
+  console.log("  OK\n");
+}
+
 async function testOwnTurnsUnansweredKeepsItsDeadline() {
   console.log("Test: an ownTurns invocation that has not answered stays bound by its own deadline (§12.3)");
 
@@ -1330,6 +1365,7 @@ await testSafeRealmConcurrency();
 await testDeferredKeepsItsDeadline();
 await testOutOfMemoryFailsTheWaiter();
 await testOwnTurnsResumeAsNewTurns();
+await testOwnTurnsAnswerChainKeepsFreshTurns();
 await testOwnTurnsUnansweredKeepsItsDeadline();
 await testOwnTurns();
 

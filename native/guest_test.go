@@ -740,6 +740,48 @@ func TestGuestRealmOwnTurnsResumeAsNewTurns(t *testing.T) {
 	}
 }
 
+// Each host-call continuation after an ownTurns invocation answers resumes as a new turn
+// (§12.3): a chain of awaits that outlives one turn's deadline still completes.
+// realm-guest.test.mjs (testOwnTurnsAnswerChainKeepsFreshTurns) runs the same scenario on
+// the JS targets.
+func TestGuestRealmOwnTurnsAnswerChainKeepsFreshTurns(t *testing.T) {
+	guestSeamRealm(t)
+	if _, err := qc.Eval("chaining-seam.js", `
+		globalThis.__seen = [];
+		globalThis.__guestSeam = (name, tag) => new Promise((resolve) => setTimeout(() => {
+		  __seen.push(name);
+		  resolve(tag);
+		}, 30));
+		globalThis.__src = "async function chain(tag) {" +
+		  "  for (let i = 0; i < 6; i++) await host.call('step', tag);" +
+		  "  await host.call('done', tag);" +
+		  "}" +
+		  "function onHost(tag) { chain(tag).catch(() => {}); return tag; }";
+	`); err != nil {
+		t.Fatal("build seam:", err)
+	}
+	if _, err := callRealm(`(async () => {
+		globalThis.__realm = __hostRealm(await createRealm({ source: __src, hostCall: __guestSeam,
+		  deadlineMs: 100, ownTurns: true }));
+		return new Uint8Array();
+	})`, 10*time.Second); err != nil {
+		t.Fatal("createRealm:", err)
+	}
+	defer func() { _, _ = qc.Eval("dispose.js", `__realm.dispose()`) }()
+
+	if _, err := callRealm(`(async () => {
+		await __realm.call(Uint8Array.of(1));
+		for (let waited = 0; !__seen.includes("done") && waited < 1500; waited += 10)
+		  await new Promise((r) => setTimeout(r, 10));
+		const steps = __seen.filter((n) => n === "step").length;
+		if (steps !== 6 || !__seen.includes("done"))
+		  throw new Error("every continuation must get a fresh turn: " + JSON.stringify(__seen));
+		return new Uint8Array();
+	})`, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // An ownTurns invocation that has not answered stays bound by its own deadline (§12.3):
 // only work carried on after the guest answered resumes as a new turn.
 // realm-guest.test.mjs (testOwnTurnsUnansweredKeepsItsDeadline) runs the same scenario on
