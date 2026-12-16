@@ -248,7 +248,7 @@ Apps import only `seedkernel-wasm` and `seedkernel-wasm/*`, as [`WASM/package.js
 - `./shell-core`: `bootShell`, `AppHandle`, `scopedFs`, and the admission constructors `denyAll`, `admitAll`, `authorAllowlist`, `policyFromJson`.
 - `./shell-node`: `bootNodeShell`, `nodeChannels` (TCP), `nodeDatagrams` (UDP), `nodeLocalChannels`.
 - `./transport-bundle`: `transportBundleBytes()`, the shipped transport, and `TRANSPORT_SERVICE` (`"_net"`).
-- `./op-frame`: the `[opLen u8][op][args]` codec, `writeOp`, `readOp`, `OpArgs`, and `callerOf`, which splits a realm argument for a stand-in realm.
+- `./op-frame`: the `[opLen u8][op][args]` codec, `writeOp`, `readOp` and `OpArgs`.
 - `./control`: `controlInvoke`, `controlServes`, `serveControl`.
 - `./node`: `appSigner`, a host-side mirror of one app's scoped sign and verify.
 - `./subkeys`: `deriveNodeKey`, the node keypair from a master seed (§12.6.2b).

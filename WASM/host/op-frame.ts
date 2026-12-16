@@ -7,22 +7,6 @@
 // emitted source to catch a free variable, so a new code path here needs a case there.
 import { writeU32BE, readU32BE, enc, EMPTY } from "./util.js";
 
-/** Split a realm argument as the host frames it: `[kind u8][caller 32][body ...]` (§12.3).
- *  `kind` is 0 for the host itself (its id is 32 zero bytes), 1 for a peer through a
- *  `protocols` claim (its id is the key the occupant attributed), 2 for an app on this node
- *  through a `services` claim (its id is the app's). For host-side readers of a realm's
- *  input, such as a stand-in realm in a test. A guest never sees the envelope: the preamble
- *  hands each kind to its own entrypoint (guest-seam.ts). */
-export function callerOf(arg: Uint8Array): {
-  kind: number; fromHost: boolean; fromPeer: boolean; fromApp: boolean; caller: Uint8Array; body: Uint8Array;
-} {
-  const kind = arg[0];
-  return {
-    kind, fromHost: kind === 0, fromPeer: kind === 1, fromApp: kind === 2,
-    caller: arg.subarray(1, 33), body: arg.subarray(33),
-  };
-}
-
 /** Read `[opLen u8][op ascii][args ...]`: required for link events, optional for apps. */
 export function readOp(body: Uint8Array): { op: string; args: Uint8Array } {
   const n = body.length > 0 ? body[0] : -1;

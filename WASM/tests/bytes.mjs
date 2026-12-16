@@ -18,3 +18,9 @@ export function bytesEqual(a, b) {
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
   return true;
 }
+
+/** A realm argument, `[kind u8][caller 32][body ...]`, as a stand-in realm reads it: kind 0
+ *  is the host itself. */
+export function callerOf(arg) {
+  return { fromHost: arg[0] === 0, body: arg.subarray(33) };
+}

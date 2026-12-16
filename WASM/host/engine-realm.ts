@@ -105,10 +105,9 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
 
     // The invocation whose code holds the thread, or last did.
     let active: InvocationBudget;
+    // `deadlineMs` is positive or Infinity: the queue expires an entry before invoking it
+    // with what is left, and every other caller passes the realm's validated ceiling.
     const create = (deadlineMs = configuredMs, answered = false): InvocationBudget => {
-      if (deadlineMs !== Infinity && (!Number.isFinite(deadlineMs) || deadlineMs < 0)) {
-        throw new Error("guest: invalid invocation handoff deadline");
-      }
       return {
         budgetMs: Math.min(configuredMs, deadlineMs),
         wallDeadline: deadlineMs === Infinity ? Infinity : monotonicMs() + deadlineMs,

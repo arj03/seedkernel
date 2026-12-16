@@ -16,7 +16,7 @@ import {
   signTestBundle, authorBundle, GUEST_TEXT, GUEST_BYTES, GUEST,
   testAuthor, bootTestShell, imp, MemoryFs,
   createGuestSeam, withTestBudget, guestSignScope, appSignScope, ALL_HOST_SERVICES, TEST_CALL_LOCAL, testServices, slotSignScope,
-  hostRealm, callerOf, readOp, writeOp, forwarderBytes, installMod, makeHost, EMPTY,
+  hostRealm, readOp, writeOp, forwarderBytes, installMod, makeHost, EMPTY,
 } from "./fixtures.mjs";
 import { bytesEqual } from "./bytes.mjs";
 

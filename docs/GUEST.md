@@ -177,7 +177,7 @@ Each is a top-level function of the guest. A kind of caller the guest defines no
 
 **An install checks the entrypoints against the claims.** A bundle claiming `protocols` must define `onPeer`; one claiming `services`, `onApp` or `onHost` (a service only the embedder calls is answered at `onHost`); and one requiring `timer` or `link` must define `onHost`, where those events arrive. A guest with no entrypoint at all is refused too. The preamble answers which entrypoints exist after the guest's top level ran, so a claim nobody serves fails the install, not the first frame.
 
-Under the entrypoints the host still frames each invocation as `[kind u8][caller 32][body ..]`: kind 0 for the host with 32 zero bytes, 1 for a peer, 2 for an app. Only the host and the preamble read it; a stand-in realm in a test sees it, and `callerOf` in op-frame splits it.
+Under the entrypoints the host still frames each invocation as `[kind u8][caller 32][body ..]`: kind 0 for the host with 32 zero bytes, 1 for a peer, 2 for an app. Only the host and the preamble read it, and a stand-in realm in a test.
 
 Which role an invocation serves, requester or responder, is read from the guest's own body format, never selected by the host. A synchronous second entry is not possible to offer, since a responder may need a module or another realm, and neither is bound to answer in the same turn. So both roles are ordinary async invocations. Who the caller is, by contrast, is a fact only the host has, so the host selects the entrypoint for it.
 

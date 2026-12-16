@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { importBuilt, testkit } from "./testkit.mjs";
 import { FakeRelay, relayUrl } from "./fake-relay.mjs";
-import { joined } from "./bytes.mjs";
+import { callerOf, joined } from "./bytes.mjs";
 import {
   makeTransportHost, until, linkedPeers, transportOp, OpArgs, PROTO, generateKeyPair, generatorRequest, TransportHost,
   LoopbackChannels,
@@ -29,7 +29,7 @@ const { guestOpFraming } = await imp("build/scripts/bundle-author.js");
 const { RTC_TAG } = await imp("build/services/net-rtc.js");
 const { combineChannels } = await imp("build/services/socket-seam.js");
 const { hostCryptoImports } = await imp("build/host/pure-module.js");
-const { callerOf, readOp } = await imp("build/host/op-frame.js");
+const { readOp } = await imp("build/host/op-frame.js");
 const { MAX_LINK_READ_BYTES } = await imp("build/services/net-limits.js");
 const { randomBytes } = nodeCrypto;
 

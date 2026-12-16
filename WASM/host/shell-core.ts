@@ -227,18 +227,8 @@ export async function bootShell(opts: BootShellOptions): Promise<BootResult> {
    *  fires, so it enters whichever realm is there then. */
   const newSlot = (loaded: LoadedBundle, appId: Uint8Array, pureModules: PureModules,
     load: InstallOptions, deadlineMs: number): AppSlot => {
-    let slot: AppSlot;
-    const timers = createRealmTimers(
-      // A host event under the host's caller id. There is no caller to reject to, so an
-      // error is logged. The promise is returned because it gates the next wake
-      // (services/timer.ts).
-      (input, causalClock) => slot.realm!.call(input, undefined, causalClock).catch((err: unknown) => {
-        console.error(`[shell] guest error in timer: ${errMessage(err)}`);
-      }),
-      deadlineMs,
-    );
     const appScope = appScopeFor(appId);
-    slot = {
+    const slot: AppSlot = {
       verifiedBundle: loaded,
       appId,
       links: reachesLink(loaded.manifest),
@@ -247,7 +237,15 @@ export async function bootShell(opts: BootShellOptions): Promise<BootResult> {
       appScope,
       realm: null,
       active: false,
-      timers,
+      timers: createRealmTimers(
+        // A host event under the host's caller id. There is no caller to reject to, so an
+        // error is logged. The promise is returned because it gates the next wake
+        // (services/timer.ts).
+        (input, causalClock) => slot.realm!.call(input, undefined, causalClock).catch((err: unknown) => {
+          console.error(`[shell] guest error in timer: ${errMessage(err)}`);
+        }),
+        deadlineMs,
+      ),
       onInbound: load.onInbound,
     };
     return slot;
@@ -436,10 +434,8 @@ export async function bootShell(opts: BootShellOptions): Promise<BootResult> {
     // selected. Admission never grants `link`; the slot table decides that (§12.5).
     if (bootTransport && !reachesLink(v.manifest)) throw new Error('shell: the boot transport must require "link"');
     if (!bootTransport && !(await admit(v))) throw new Error("bundle: rejected by admission predicate");
-    const loaded: LoadedBundle = {
-      manifest: v.manifest, author: v.author, authorKeys: v.authorKeys,
-      guestSource: v.guestSource,
-    };
+    // Everything but the module bytes, which the slot holds as built modules.
+    const { modules: _bytes, ...loaded } = v;
     const checkInstallation = () => {
       if (closed) throw new Error("shell: node is closed");
       table.refuseConflicts(loaded, replacement, bootTransport);
@@ -483,7 +479,7 @@ export async function bootShell(opts: BootShellOptions): Promise<BootResult> {
     }
     slot.active = true;
     disposeSlot(replacement);
-    const handle: AppHandle = {
+    return {
       ...loaded,
       fs: slot.fsScope,
       appScope: slot.appScope,
@@ -491,7 +487,6 @@ export async function bootShell(opts: BootShellOptions): Promise<BootResult> {
         ? enter(slot, HOST_CALLER, payload, deadlineMs)
         : Promise.reject(new Error(`shell: app '${loaded.manifest.app}' slot is no longer loaded`)),
     };
-    return handle;
   };
 
   const shell: Shell = {

@@ -20,7 +20,7 @@ import {
   signTestBundle, guestOpFraming, authorBundle, policyFromJson, authorAllowlist,
   checkHostGates, GUEST_TEXT, GUEST_BYTES, GUEST, testAuthor, boot, bootTestShell,
   loadBundle, EMPTY, TestModuleHost, testHost, installBundle, makeHost,
-  forwarderBytes, installMod, imp, root, bytesEqual, callerOf, readOp, writeOp, utf8Encode, utf8Decode, isWake,
+  forwarderBytes, installMod, imp, root, bytesEqual, readOp, writeOp, utf8Encode, utf8Decode, isWake,
   MemoryFs, NodeFs, FilesFs, nodeRawFiles, enc, withTestBudget,
 } from "./fixtures.mjs";
 

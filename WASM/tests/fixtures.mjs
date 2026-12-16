@@ -2,7 +2,7 @@
 // and guest fixtures, and the test-only module host.
 
 import { spawn } from "node:child_process";
-import { joined } from "./bytes.mjs";
+import { callerOf, joined } from "./bytes.mjs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { readFileSync } from "node:fs";
@@ -40,7 +40,7 @@ export const ALL_HOST_SERVICES = ["identity", "fs", "timer", "link"];
 export const TEST_TIMERS = { arm() {}, clear() {} };
 /** Local service routing under which nothing claims any id. */
 export const TEST_CALL_LOCAL = () => null;
-export const { callerOf, readOp, writeOp } = await imp("build/host/op-frame.js");
+export const { readOp, writeOp } = await imp("build/host/op-frame.js");
 export const { utf8Encode, utf8Decode } = await imp("build/host/utf8.js");
 /** Is this realm argument the host's wake event (§12.3)? */
 export { joined };

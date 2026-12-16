@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { testkit, makeAuthor, importBuilt } from "./testkit.mjs";
 import { readGuestSource } from "../scripts/guest-source.mjs";
-import { bytesEqual } from "./bytes.mjs";
+import { bytesEqual, callerOf } from "./bytes.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const imp = importBuilt(root);
@@ -50,7 +50,7 @@ const ALL_HOST_SERVICES = ["identity", "fs", "timer", "link"];
 const TEST_TIMERS = { arm() {}, clear() {} };
 const TEST_CALL_LOCAL = () => null;
 const TEST_LINK = { open: () => ({ linkId: 0, stream: false }), send() {}, close() {}, deliver: async () => new Uint8Array(0) };
-const { callerOf, readOp, writeOp } = await imp("build/host/op-frame.js");
+const { readOp, writeOp } = await imp("build/host/op-frame.js");
 const isWake = (arg) => arg.length > 33 && callerOf(arg).fromHost && readOp(callerOf(arg).body).op === "wake";
 const { createWebRealm } = await imp("build/host/engine-web.js");
 /** A realm entered as the host, as the shell enters one for its own calls, so the guest's
