@@ -19,15 +19,14 @@
 // (`buffered`), and what the platform emits reaches the guest as an ordinary read.
 //
 // The platform global is referenced only inside `connect`, so importing this under Node is
-// safe; a console peer passes its own `peerConnectionFactory`.
+// safe.
 import { MessageChannel } from "./net-channel.js";
 import { type Arrival, type ChannelFactory, type ListenAddress, type RawLink } from "./socket-seam.js";
 import { concatBytes, enc, dec, isRecord } from "../host/util.js";
 
 export interface RtcNetworkOptions {
-  /** Factory for the underlying RTCPeerConnection. Defaults to the platform global; a
-   *  Node console node supplies its own (a pure-JS WebRTC library wrapped to the
-   *  W3C interface used here) so this seam runs outside the browser. */
+  /** Factory for the underlying RTCPeerConnection. Defaults to the platform global; a test
+   *  passes a fake, one per node, to drive negotiations it can watch. */
   peerConnectionFactory?: (config?: RTCConfiguration) => RTCPeerConnection;
 }
 

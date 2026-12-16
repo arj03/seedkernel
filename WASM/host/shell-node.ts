@@ -3,41 +3,13 @@
 // (platform.ts), with the package's own host blob for its engine and crypto. It knows
 // nothing about any app: every app arrives as a signed bundle (§12.4) whose author must
 // pass the policy.
-import { readFileSync } from "node:fs";
 import { nodePlatform } from "./platform-node.js";
 import { platformHost, tcpChannels, type NodeRuntime, type NodeSetup } from "./platform.js";
 import { type ChannelFactory, type LocalChannels } from "../services/socket-seam.js";
-import { type AppHandle, type InstallOptions, type Shell } from "./shell-core.js";
-import { type Fs } from "../services/fs.js";
 
-/** The Node shell: the platform-neutral `Shell` plus `installFile` and a non-optional
- *  `fs`. */
-export interface NodeShell extends Shell {
-  fs: Fs;
-  /** Read a signed bundle file from disk and pass it to `install` (§12.4), `opts.replaces`
-   *  included. Cross-platform callers hold the bytes and call `install` directly. */
-  installFile(file: string, opts?: InstallOptions): Promise<AppHandle>;
-}
-
-/** `standUp`'s runtime pair, narrowed to this platform's shell, so the compiler checks
- *  that `standUp` returns it. */
-export interface NodeShellRuntime extends NodeRuntime {
-  shell: NodeShell;
-}
-
-/** Assemble a node in this process through the host's own `standUp`, then add the
- *  file-backed `installFile`. */
-export async function bootNodeShell(opts: NodeSetup): Promise<NodeShellRuntime> {
-  const { shell: base, transport } = await platformHost(nodePlatform()).standUp(opts);
-  const shell: NodeShell = {
-    ...base,
-    // This platform always supplies an fs.
-    fs: base.fs!,
-    async installFile(file, opts) {
-      return base.install(new Uint8Array(readFileSync(file)), opts);
-    },
-  };
-  return { shell, transport };
+/** Assemble a node in this process through the host's own `standUp`. */
+export function bootNodeShell(opts: NodeSetup): Promise<NodeRuntime> {
+  return platformHost(nodePlatform()).standUp(opts);
 }
 
 /** TCP over node:net and nothing else, the platform's own sockets: a `ChannelFactory` for

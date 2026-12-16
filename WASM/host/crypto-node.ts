@@ -10,7 +10,6 @@ import { createCipheriv, createDecipheriv, createHash } from "node:crypto";
 import { engineSodium, type HostSodium } from "./sodium-engine.js";
 import { randomBytes, syncWebEngine } from "./platform-web.js";
 import { readHostBlob } from "./host-blob.js";
-import type { Keypair } from "./subkeys.js";
 import type { Symmetric } from "./abi.js";
 
 /** The host's crypto, the ML-DSA-65 signing half a bundle author needs (§12.4) included. */
@@ -56,8 +55,4 @@ function hostCrypto(): HostCrypto {
 /** The host crypto surface: libsodium plus ML-DSA-65. */
 export async function loadCrypto(): Promise<HostCrypto> {
   return hostCrypto();
-}
-
-export function generateKeyPair(): Keypair {
-  return hostCrypto().crypto_sign_keypair();
 }

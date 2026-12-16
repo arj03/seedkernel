@@ -8,7 +8,7 @@ import { FilesFs, type SyncRawFiles } from "./fs-files.js";
 /** The in-memory backend's total quota, so puts cannot grow process memory without
  *  bound, and its entry quota, since an empty value holds memory too. */
 export const DEFAULT_MEMORY_FS_MAX_BYTES = 64 * 1024 * 1024;
-export const DEFAULT_MEMORY_FS_MAX_ENTRIES = 1 << 16;
+const DEFAULT_MEMORY_FS_MAX_ENTRIES = 1 << 16;
 
 /** Whole files in a map. A write past either quota is refused as a full disk refuses one,
  *  before anything changes. Files are stored and read as copies, so callers can reuse
@@ -60,7 +60,7 @@ export function memoryRawFiles(maxBytes = DEFAULT_MEMORY_FS_MAX_BYTES, maxEntrie
 
 /** The `fs` store in memory. */
 export class MemoryFs extends FilesFs {
-  constructor(maxBytes?: number, maxEntries?: number) {
-    super(memoryRawFiles(maxBytes, maxEntries), "memory");
+  constructor() {
+    super(memoryRawFiles(), "memory");
   }
 }

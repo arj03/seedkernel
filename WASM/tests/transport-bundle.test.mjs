@@ -16,8 +16,9 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, "..");
 const imp = (p) => import(pathToFileURL(join(root, p)).href);
 
-const { loadCrypto, generateKeyPair } = await imp("build/host/crypto-node.js");
+const { loadCrypto } = await imp("build/host/crypto-node.js");
 const sodium = await loadCrypto();
+const generateKeyPair = () => sodium.crypto_sign_keypair();
 const { bootShell } = await imp("build/host/shell-core.js");
 const { LoopbackChannels } = await imp("tests/loopback-channels.mjs");
 const { createWebRealm } = await imp("build/host/engine-web.js");

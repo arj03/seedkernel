@@ -56,9 +56,9 @@ Browser artifacts need the additional `npm run build:browser` ([README](../READM
 Save this as `counter.mjs` in your client directory and run `node counter.mjs`. It signs a bundle, boots a local node, installs the bundle and invokes it twice, printing `1` and `2`. The string in `guestSource` runs in the sandbox; everything else runs in Node.
 
 ```js
-import { loadCrypto, generateKeyPair } from "seedkernel-wasm";
+import { loadCrypto } from "seedkernel-wasm";
 import { authorBundle, hybridAuthorKeysFromSeed } from "seedkernel-wasm/bundle-author";
-import { authorAllowlist, bootShell } from "seedkernel-wasm/shell-core";
+import { bootShell } from "seedkernel-wasm/shell-core";
 
 const guestSource = `
 let count = 0;
@@ -82,8 +82,8 @@ const { blob, author } = authorBundle(sodium, keys, {
 
 const { shell } = await bootShell({
   sodium,
-  identity: generateKeyPair(),
-  admit: authorAllowlist([Buffer.from(author).toString("hex")]),
+  identity: sodium.crypto_sign_keypair(),
+  admit: (v) => Buffer.from(v.author).equals(author),
 });
 try {
   const app = await shell.install(blob);
@@ -135,10 +135,7 @@ A relay is `{ transport }`, a node with no network `{ fs }`. `bootNodeShell` and
 **Pinning claim owners is yours.** Protocol claims decide which app receives decrypted peer input, and service claims which app receives local call arguments (§14); a JSON policy reserves no names. Compose an owner check onto your predicate:
 
 ```js
-import { policyFromJson } from "seedkernel-wasm/shell-core";
-
 const appAuthor = "<approved app author id in hex>";
-const basePolicy = policyFromJson(JSON.stringify({ authors: [appAuthor] }));
 // Each pinned claim names the one author:app allowed to hold it.
 const protocolOwners = new Map([["private-chat", `${appAuthor}:private-chat`]]);
 const serviceOwners = new Map([["private-chat-local", `${appAuthor}:private-chat`]]);
@@ -150,7 +147,7 @@ const approvedClaims = (v) => {
   return ok(v.manifest.protocols, protocolOwners) && ok(v.manifest.services, serviceOwners);
 };
 
-const admit = async (v) => (await basePolicy(v)) && approvedClaims(v);   // bootShell({ ..., admit })
+const admit = (v) => hex(v.author) === appAuthor && approvedClaims(v);   // bootShell({ ..., admit })
 ```
 
 A replacement transport passes the same predicate, so list its author too. Where a user decides what to install, show the bundle's `guestRequires` and `protocols`: admitting is the whole permission (§14).
@@ -245,14 +242,14 @@ Apps import only `seedkernel-wasm` and `seedkernel-wasm/*`, as [`WASM/package.js
 - `./bundle`: `verifyBundle`, `hybridAuthorId`, `genesisHash`, wherever a blob arrives. It has no signing surface.
 
 **Running a node**
-- `./shell-core`: `bootShell`, `AppHandle`, `scopedFs`, and the admission constructors `denyAll`, `admitAll`, `authorAllowlist`, `policyFromJson`.
+- `./shell-core`: `bootShell`, `AppHandle`, `scopedFs`. `admit` is any predicate over the verified bundle.
 - `./shell-node`: `bootNodeShell`, `nodeChannels` (TCP), `nodeDatagrams` (UDP), `nodeLocalChannels`.
 - `./transport-bundle`: `transportBundleBytes()`, the shipped transport, and `TRANSPORT_SERVICE` (`"_net"`).
 - `./op-frame`: the `[opLen u8][op][args]` codec, `writeOp`, `readOp` and `OpArgs`.
 - `./control`: `controlInvoke`, `controlServes`, `serveControl`.
-- `./node`: `appSigner`, a host-side mirror of one app's scoped sign and verify.
+- `./identity`: `appSigner`, a host-side mirror of one app's scoped sign and verify.
 - `./subkeys`: `deriveNodeKey`, the node keypair from a master seed (§12.6.2b).
-- `.`: Node's `loadCrypto` and `generateKeyPair`. `loadCrypto` is the host's own trust root from the package's host blob (Ed25519, X25519, ML-DSA-65, randomness), with the platform's AES-256-GCM and SHA-256 beside it, and nothing more; an app needing more of libsodium takes its own.
+- `.`: Node's `loadCrypto`, the host's own trust root from the package's host blob (Ed25519, X25519, ML-DSA-65, randomness), with the platform's AES-256-GCM and SHA-256 beside it, and nothing more; an app needing more of libsodium takes its own.
 
 **Platforms**
 - `./platform`, `./platform-web`, `./host-web.skb`: a host over a platform; the browser platform; the blob a page serves.

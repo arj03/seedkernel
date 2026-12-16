@@ -20,8 +20,8 @@ import { concatBytes, EMPTY } from "../host/util.js";
 
 /** The most bytes a database holds. A write past it is refused in the call, where
  *  IndexedDB's own quota would only fail it later. */
-export const DEFAULT_IDB_FS_MAX_BYTES = 256 * 1024 * 1024;
-export const DEFAULT_IDB_FS_MAX_ENTRIES = 1 << 18;
+const DEFAULT_IDB_FS_MAX_BYTES = 256 * 1024 * 1024;
+const DEFAULT_IDB_FS_MAX_ENTRIES = 1 << 18;
 
 /** A block's bytes: the most a ranged read fetches past what it asked for, twice over, and
  *  the most an append rewrites. */
@@ -233,9 +233,4 @@ export async function idbRawFiles(name: string, {
     },
     close: () => db.close(),
   };
-}
-
-/** Delete database `name` and everything in it. */
-export async function deleteIdbFiles(name: string): Promise<void> {
-  await done(indexedDB.deleteDatabase(name));
 }

@@ -155,15 +155,14 @@ export interface BrowserPlatformOptions {
   files?: RawFiles;
 }
 
-/** A page's platform, and the release of every module and instance its host holds. */
-export function browserPlatform(o: BrowserPlatformOptions): Platform & { teardown(): void } {
-  const web = webBridge();
+/** A page's platform. A page never replaces its host, so what the host holds goes with
+ *  `Shell.close()` or the page. */
+export function browserPlatform(o: BrowserPlatformOptions): Platform {
   return {
     bridge: {
-      ...web.bridge,
+      ...webBridge().bridge,
       hostBlob: () => o.hostBlob,
     },
     fs: o.files ?? memoryRawFiles(),
-    teardown: web.teardown,
   };
 }

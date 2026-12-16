@@ -171,7 +171,6 @@ for (const flags of [[], ["--listen", "127.0.0.1:0"], ["--listen", "ws=127.0.0.1
     ok(/no sockets/.test(msg), "a page's node is networked only through the page's own channels");
   } finally {
     node.shell.close();
-    platform.teardown();
   }
 }
 

@@ -49,9 +49,6 @@ export function createSlotTable<S extends Slot>(maxSlots = DEFAULT_MAX_APP_SLOTS
     localClaimant: (serviceId: string): S | undefined => local.get(serviceId),
     /** The slot holding an occupied host service, e.g. the raw-link binding. */
     occupant: (service: string): S | undefined => occupied.get(service),
-    /** Every claim this node serves as `[claim, owner label]`, peer-reachable first. */
-    routes: (): [string, string][] =>
-      [...peer, ...local].map(([claim, slot]): [string, string] => [claim, labelOf(slot)]),
     /** Refuse a candidate that contests a label or claim another slot holds, or that would
      *  exceed the slot cap (§12.10). Asked before candidate code runs and again at commit.
      *  A replacement may take its predecessor's label and claims, which must still be live.

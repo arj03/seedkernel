@@ -212,7 +212,7 @@ async function testManifestClaimIsTheRouting() {
     // is why the field is optional.
     const quiet = "quiet";
     await shell.install(blob(author, "quiet", 1, undefined));
-    assertEqual(shell.routes().length, 1, "a bundle claiming nothing adds no route");
+    assert(shell.resolve(quiet) === null, "a bundle claiming nothing adds no route");
 
     // The owner's update replaces its running slot and takes its claims from the new
     // manifest, so a dropped claim stops being served.
@@ -239,7 +239,6 @@ async function testManifestClaimIsTheRouting() {
     shell.uninstall(key);
     shell.uninstall(quiet);
     assert(shell.resolve("seedstore/v2") === null, "uninstall drops the app's claims");
-    assertEqual(shell.routes().length, 0, "…leaving no route behind");
 
     // Every per-realm ceiling is multiplied by the number of realms (§12.3), so the number
     // of installs is capped. A replacement is never refused (it takes the slot its label
@@ -262,7 +261,7 @@ async function testManifestClaimIsTheRouting() {
       "uninstalling gives the slot back");
     shell.uninstall("one-too-many");
     for (let i = 1; i < DEFAULT_MAX_APP_SLOTS; i++) shell.uninstall(`filler${i}`);
-    assertEqual(shell.routes().length, 0, "the node is empty again");
+    assert(shell.resolve("filler/x") === null, "the node is empty again");
 
     // The format's half of the rule: an id that is not routable is refused at verify, not
     // dropped quietly.
@@ -388,7 +387,12 @@ async function testFs() {
   // do, the store answers those with a promise and the rest in the call.
   const { memoryRawFiles } = await imp("build/services/fs-memory.js");
   await import("fake-indexeddb/auto");
-  const { idbRawFiles, deleteIdbFiles } = await imp("build/services/fs-idb.js");
+  const { idbRawFiles } = await imp("build/services/fs-idb.js");
+  const deleteIdbFiles = (name) => new Promise((resolve, reject) => {
+    const req = indexedDB.deleteDatabase(name);
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error);
+  });
   const backends = [
     { name: "MemoryFs", make: () => ({ fs: new MemoryFs(), cleanup: () => {} }) },
     {
@@ -812,7 +816,7 @@ async function testBundle() {
       policyJson: JSON.stringify({ authors: [toHex(author.id)] }),
       dir: pjoin(dir, "_data"), identity,
     });
-    const loaded = await shell.installFile(bundlePath);
+    const loaded = await shell.install(new Uint8Array(readFileSync(bundlePath)));
     assert(loaded.guestSource.includes("function onHost"), "guest source loaded + integrity-checked");
 
     // Freshness (§12.4): the version is a monotonic high-water mark per (author, app), set
@@ -834,7 +838,7 @@ async function testBundle() {
       dir: pjoin(dir, "_data2"), identity,
     });
     let refused = false;
-    try { await shell2.installFile(bundlePath); } catch { refused = true; }
+    try { await shell2.install(new Uint8Array(readFileSync(bundlePath))); } catch { refused = true; }
     assert(refused, "a bundle from a non-allowed author is refused");
   } finally {
     if (shell) shell.close();
@@ -892,7 +896,7 @@ async function testGuestBundle() {
       policyJson: JSON.stringify({ authors: [toHex(author.id)] }),
       dir: pjoin(dir, "_data"), identity,
     });
-    const loaded = await shell.installFile(bundlePath);
+    const loaded = await shell.install(new Uint8Array(readFileSync(bundlePath)));
     assertEqual(loaded.guestSource, GUEST_TEXT, "the shell yields the verified guest source");
   } finally {
     if (shell) shell.close();
@@ -942,7 +946,7 @@ async function testBundleCorruptNewerRollback() {
     // 1. Good v4 installs and sets the mark to 4. Every step after it is an upgrade of
     //    this slot, as a real half-written upgrade would be.
     writeBundle(4);
-    const v4 = await shell.installFile(bundlePath);
+    const v4 = await shell.install(new Uint8Array(readFileSync(bundlePath)));
     const upgrade = () => shell.install(new Uint8Array(rf(bundlePath)), { replaces: v4.manifest.app });
 
     // 2. A corrupt v5: validly signed at version 5, but the module bytes no longer match
@@ -998,7 +1002,7 @@ async function testAuthorRevocation() {
 
     // 1. The author is trusted: v1 installs.
     writeBundle(1);
-    await shell.installFile(bundlePath);
+    await shell.install(new Uint8Array(readFileSync(bundlePath)));
 
     // 2. The key is stolen. Freshness does not stop it: v2 is strictly newer, so it
     //    upgrades the same label with nothing to show the key changed hands.
@@ -1014,7 +1018,7 @@ async function testAuthorRevocation() {
     //    the author is still in the policy allowlist.
     writeBundle(3);
     let refused = false;
-    try { await shell.installFile(bundlePath); } catch { refused = true; }
+    try { await shell.install(new Uint8Array(readFileSync(bundlePath))); } catch { refused = true; }
     assert(refused, "a bundle from a revoked key is refused despite a higher version");
     assert(shell.uninstall(victimKey) === false, "nothing landed on the refused load");
 
@@ -1041,7 +1045,7 @@ async function testAuthorRevocation() {
     shell.close();
     shell = await boot({ policyJson, dir: dataDir, identity });
     let refusedAfterReboot = false;
-    try { await shell.installFile(bundlePath); } catch { refusedAfterReboot = true; }
+    try { await shell.install(new Uint8Array(readFileSync(bundlePath))); } catch { refusedAfterReboot = true; }
     assert(refusedAfterReboot, "the revocation survives a reboot with the policy untouched");
 
     // 6. Recovery is a new key, not an un-revoke: it has its own id (§5) and its own
@@ -1055,7 +1059,7 @@ async function testAuthorRevocation() {
       dir: dataDir, identity,
     });
     let unnamed = "";
-    try { await shell.installFile(bundlePath); } catch (e) { unnamed = String(e.message); }
+    try { await shell.install(new Uint8Array(readFileSync(bundlePath))); } catch (e) { unnamed = String(e.message); }
     assert(unnamed.includes("belongs to author " + authorHex), "a new key does not take the label unnamed");
     await shell.install(new Uint8Array(rf(bundlePath)), { replaces: victimKey });
   } finally {

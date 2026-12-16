@@ -11,7 +11,7 @@ import { importBuilt, makeAuthor } from "./testkit.mjs";
 export const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const imp = importBuilt(root);
 
-export const { generateKeyPair, loadCrypto } = await imp("build/host/crypto-node.js");
+export const { loadCrypto } = await imp("build/host/crypto-node.js");
 export const { ModuleTable: JsModuleLoader } = await imp("build/host/module-table.js");
 export const { bootShell } = await imp("build/host/shell-core.js");
 export const { bootNodeShell } = await imp("build/host/shell-node.js");
@@ -20,6 +20,7 @@ export const { TransportHost } = await imp("build/services/link.js");
 // The host's crypto from the package's host blob, ML-DSA-65 signing included, which the
 // hybrid manifest suite needs (§12.4).
 export const sodium = await loadCrypto();
+export const generateKeyPair = () => sodium.crypto_sign_keypair();
 
 // One contact secret for the whole harness. In production each node has its own and
 // hands it out with its address; one value here just means every test node is reachable

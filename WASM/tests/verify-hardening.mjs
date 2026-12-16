@@ -31,7 +31,8 @@ const { DEFAULT_MEMORY_FS_MAX_BYTES } = await imp("build/services/fs-memory.js")
 const { MAX_OUTBOUND_QUEUE_BYTES, MAX_OUTBOUND_QUEUE_SLICES,
   MAX_NODE_OUTBOUND_QUEUE_BYTES, MAX_INBOUND_HOLD_BYTES }
   = await imp("build/services/net-limits.js");
-const { MemoryFs } = await imp("build/services/fs-memory.js");
+const { MemoryFs, memoryRawFiles } = await imp("build/services/fs-memory.js");
+const { FilesFs } = await imp("build/services/fs-files.js");
 const { appScopeFor, genesisHash, loadBundleModules, FreshnessMarks }
   = await imp("build/host/bundle.js");
 const { guestOpFraming } = await imp("build/scripts/bundle-author.js");
@@ -200,7 +201,7 @@ console.log("\n§12.2 — fs is scoped per app label");
   // at construction, not on the first write.
   throws(() => scopedFs(disk, "aa:bb"), "an unsafe scope prefix is refused up front");
 
-  const bounded = new MemoryFs(4, 2);
+  const bounded = new FilesFs(memoryRawFiles(4, 2), "memory");
   bounded.put("a", Uint8Array.of(1, 2, 3));
   throws(() => bounded.put("b", Uint8Array.of(4, 5)),
     "an in-memory backend refuses cumulative bytes beyond its quota");

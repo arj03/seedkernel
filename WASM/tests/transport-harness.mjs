@@ -10,8 +10,9 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, "..");
 const imp = (p) => import(pathToFileURL(join(root, p)).href);
 
-export const { loadCrypto, generateKeyPair } = await imp("build/host/crypto-node.js");
+export const { loadCrypto } = await imp("build/host/crypto-node.js");
 export const sodium = await loadCrypto();
+export const generateKeyPair = () => sodium.crypto_sign_keypair();
 export const { bootShell } = await imp("build/host/shell-core.js");
 export const { createWebRealm } = await imp("build/host/engine-web.js");
 export const { policyFromJson } = await imp("build/host/policy.js");

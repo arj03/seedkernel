@@ -86,8 +86,6 @@ export interface Shell {
   /** The author that owns this label on this node, running or not, or null (§12.5).
    *  Another author installs under it only by naming it in `replaces`. */
   owner(app: string): Uint8Array | null;
-  /** Every claim this node serves, as `[claim, owner]`, peer-reachable first. A snapshot. */
-  routes(): [string, string][];
   /** Call the realm claiming this local service id with the host's caller id; `null` when
    *  nothing claims it. Resolves `services`, never `protocols`. This is how an embedder or
    *  the CLI asks the transport to wait for a cohort, list peers, or add an address. */
@@ -123,9 +121,7 @@ export interface AppHandle extends LoadedBundle {
   invoke(payload: Uint8Array, deadlineMs?: number): Promise<Uint8Array>;
 }
 
-// Re-exported so a target gets admission constructors and the fs view from the same module
-// as bootShell.
-export { denyAll, admitAll, authorAllowlist, policyFromJson, type Admit } from "./policy.js";
+// Re-exported so a target gets the fs view from the same module as bootShell.
 export { scopedFs } from "../services/fs.js";
 
 /** The host services this node offers beyond `identity` and `timer`, which every node has
@@ -495,7 +491,6 @@ export async function bootShell(opts: BootShellOptions): Promise<BootResult> {
       return slot ? table.labelOf(slot) : null;
     },
     owner: (app) => freshnessStore.owner(app),
-    routes: table.routes,
     call: callLocal(HOST_CALLER),
     fs,
     sodium,
