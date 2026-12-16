@@ -151,15 +151,16 @@ class RtcNegotiation implements RawLink {
   }
 
   private up(tag: number, text: string): void {
-    if (!this.dead) this.onMsg?.(message(tag, text));
+    this.onMsg?.(message(tag, text));
   }
 
   /** Run one platform operation after every earlier one. A rejection means the platform
-   *  refused this peer's input (stale after an ICE restart, or malformed) and is ignored;
-   *  a negotiation that cannot complete is ended by the occupant's own deadline. */
+   *  refused this peer's input (stale after an ICE restart, malformed, or a closed
+   *  connection) and is ignored; a negotiation that cannot complete is ended by the
+   *  occupant's own deadline. */
   private chain(op: () => Promise<void>, bytes = 0): void {
     this.pendingBytes += bytes;
-    this.work = this.work.then(() => (this.dead ? undefined : op())).catch(() => {})
+    this.work = this.work.then(op).catch(() => {})
       .then(() => { this.pendingBytes -= bytes; });
   }
 
@@ -197,7 +198,7 @@ class RtcNegotiation implements RawLink {
     if (this.dead) return;
     this.dead = true;
     this.data.end();
-    try { this.pc.close(); } catch { /* already closed */ }
+    this.pc.close();
     this.onGone(this);
     if (graceful) queueMicrotask(() => this.onCls?.());
   }

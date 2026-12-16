@@ -43,7 +43,7 @@ function wirePair({ addrA = "10.0.0.1", addrB = "10.0.0.2", tamper, destructive,
     name, remoteAddr,
     sent: [], closeArgs: [], dead: false, inFlight: 0,
     msg: null, rawMsg: null, cls: null, peer: null,
-    paused: false, inbound: [],
+    inbound: [],
     holding: false, held: [],
     /** Queue writes instead of delivering them, until `flush`. */
     hold() { this.holding = true; this.held = []; },
@@ -83,20 +83,22 @@ function wirePair({ addrA = "10.0.0.1", addrB = "10.0.0.2", tamper, destructive,
       });
     },
     stream,
+    // One read per resume, as Node's and native's sockets deliver (socket-seam.ts
+    // `RawLink.resume`): the first at once, each later one once the host resumes.
+    allowed: true,
     onData(cb) {
       this.rawMsg = cb;
       this.msg = (bytes) => {
-        if (!this.paused) { this.rawMsg?.(bytes); return; }
+        if (this.allowed && this.inbound.length === 0) { this.allowed = false; this.rawMsg?.(bytes); return; }
         this.inbound.push(Uint8Array.from(bytes));
       };
     },
-    setReadable(enabled) {
-      if (!enabled) { this.paused = true; return; }
-      if (this.inbound.length === 0) { this.paused = false; return; }
+    resume() {
+      if (this.inbound.length === 0) { this.allowed = true; return; }
       let next = this.inbound.shift();
-      // A real paused TCP socket leaves bytes in the kernel, and the next read combines
-      // them. Model that instead of turning a byte-by-byte test into tens of thousands of
-      // host events.
+      // A real TCP socket waiting for its resume leaves bytes in the kernel, and the next
+      // read combines them. Model that instead of turning a byte-by-byte test into tens of
+      // thousands of host events.
       if (this.stream && this.inbound.length > 0) {
         const parts = [next, ...this.inbound.splice(0)];
         const size = parts.reduce((n, part) => n + part.length, 0);
@@ -104,9 +106,9 @@ function wirePair({ addrA = "10.0.0.1", addrB = "10.0.0.2", tamper, destructive,
         let off = 0;
         for (const part of parts) { next.set(part, off); off += part.length; }
       }
-      // Keep the socket paused until this queued read is delivered; otherwise a newly
-      // arriving slice could overtake it in the resume microtask.
-      queueMicrotask(() => { this.paused = false; this.msg?.(next); });
+      // This read takes the resume, so a slice arriving before it is delivered queues
+      // behind it instead of overtaking it.
+      queueMicrotask(() => this.rawMsg?.(next));
     },
     onClose(cb) { this.cls = cb; },
     close(graceful = false) {
@@ -1681,22 +1683,23 @@ await test("CALLER BOUNDARY: an app may name `peers`, but not a platform event",
 
 // A raw read is accepted only while its channel can be held at the socket boundary.
 await test("DRIVER BACKPRESSURE: one blocked read cannot fill the realm queue", async (keep) => {
-  class PausableChannel {
+  /** One read per resume, the first at once: `emit` answers whether the socket read. */
+  class ResumableChannel {
     data = null;
     closed = null;
-    paused = false;
-    pauses = 0;
+    allowed = true;
     resumes = 0;
     send() {}
     onData(cb) { this.data = cb; }
     onClose(cb) { this.closed = cb; }
-    setReadable(enabled) {
-      this.paused = !enabled;
-      if (enabled) this.resumes++; else this.pauses++;
+    resume() {
+      this.allowed = true;
+      this.resumes++;
     }
     close() {}
     emit(bytes = Uint8Array.of(1)) {
-      if (this.paused) return false;
+      if (!this.allowed) return false;
+      this.allowed = false;
       this.data?.(bytes);
       return true;
     }
@@ -1712,7 +1715,7 @@ await test("DRIVER BACKPRESSURE: one blocked read cannot fill the realm queue", 
     return Promise.resolve(new Uint8Array());
   });
   await driver.start();
-  const channel = new PausableChannel();
+  const channel = new ResumableChannel();
   factory.give(channel);
   await settle(0);
 
@@ -1720,17 +1723,16 @@ await test("DRIVER BACKPRESSURE: one blocked read cannot fill the realm queue", 
   for (let i = 0; i < 1000; i++) if (channel.emit()) deliveredBySocket++;
   assert(deliveredBySocket === 1 && acceptedReads === 1,
     `a blocked realm accepted ${acceptedReads} of ${deliveredBySocket} socket reads`);
-  assert(channel.pauses === 1 && channel.paused,
-    `the socket must be paused for the read's lifetime (pauses ${channel.pauses})`);
+  assert(channel.resumes === 0, `the socket must not be resumed during the read (resumes ${channel.resumes})`);
 
   releaseRead(new Uint8Array());
-  await until(() => channel.resumes === 1 && !channel.paused, 1000, "the socket read to resume");
+  await until(() => channel.resumes === 1, 1000, "the socket read to resume");
   channel.emit(Uint8Array.of(2));
   await until(() => acceptedReads === 2, 1000, "the next read after resume");
 });
 
 /** An adapter with no platform backpressure, as in production: a browser WebSocket and an
- *  RTCDataChannel both deliver whatever arrives, so neither can implement `setReadable`,
+ *  RTCDataChannel both deliver whatever arrives, so neither can implement `resume`,
  *  and the driver has to hold their bursts itself. */
 class UnpausableChannel {
   data = null;
@@ -1891,8 +1893,8 @@ await test("DRIVER BACKPRESSURE: a hold answered synchronously drains whole", as
   assert(reads === BURST + 1, "and the link must be readable again once the hold is empty");
 });
 
-/** An adapter the driver pauses at the socket, as Node's and native's are: one read per
- *  `setReadable(true)`. */
+/** An adapter with platform backpressure, as Node's and native's are: one read per
+ *  `resume`. */
 class OneReadChannel {
   data = null;
   closes = 0;
@@ -1902,7 +1904,7 @@ class OneReadChannel {
   buffered() { return this.backlog; }
   onData(cb) { this.data = cb; }
   onClose() {}
-  setReadable(enabled) { if (enabled) this.resumes++; }
+  resume() { this.resumes++; }
   close() { this.closes++; }
   emit(bytes) { this.data?.(bytes); }
 }

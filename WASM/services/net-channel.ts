@@ -15,6 +15,7 @@ export interface MessageTransport {
    *  `Uint8Array`, because the DOM lib types RTCDataChannel's as
    *  `ArrayBufferView<ArrayBuffer>`, which a `Uint8Array<ArrayBufferLike>` does not match. */
   send(data: ArrayBufferView): void;
+  /** Never throws, as a WebSocket's and an RTCDataChannel's do not. */
   close(): void;
   addEventListener(type: "open" | "close" | "error", cb: () => void): void;
   addEventListener(type: "message", cb: (ev: { data: unknown }) => void): void;
@@ -36,7 +37,7 @@ export class MessageChannel {
   constructor(private readonly t: MessageTransport) {
     t.binaryType = "arraybuffer";
     t.addEventListener("message", (ev) => {
-      if (typeof ev.data !== "string" && !this.dead) this.onMsg?.(new Uint8Array(ev.data as ArrayBuffer));
+      if (typeof ev.data !== "string") this.onMsg?.(new Uint8Array(ev.data as ArrayBuffer));
     });
     t.addEventListener("open", () => this.open());
     t.addEventListener("close", () => this.fail());
@@ -78,9 +79,7 @@ export class MessageChannel {
     this.dropPending();
     // Both real transports drain their queued frames before going away, so a graceful
     // stop needs nothing extra here.
-    try {
-      this.t.close();
-    } catch { /* already gone */ }
+    this.t.close();
   }
   /** The transport became writable: flush the pre-open buffer. Idempotent, so a transport
    *  that is writable immediately (a socket that buffers its own writes) can call it from

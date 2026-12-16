@@ -366,14 +366,9 @@ export class TransportHost {
     this.readsBusy = false;
   }
 
-  /** Close one socket. A throw means the backend already closed it. */
-  private shut(channel: RawLink): void {
-    try { channel.close(false); } catch { /* already gone */ }
-  }
-
   /** Every hard close the driver makes; only the occupant's `link/close` may be graceful. */
   private dropLink(linkId: number, link: LinkOutboundOwner): void {
-    this.shut(link.channel);
+    link.channel.close(false);
     this.channelClosed(linkId, link);
   }
 
@@ -436,7 +431,7 @@ export class TransportHost {
         if (!bound()) return;
         const link = this.links.get(linkId);
         if (!link || this.ending.has(link)) return;
-        try { link.channel.close(graceful); } catch { graceful = false; /* already gone */ }
+        link.channel.close(graceful);
         if (graceful) {
           // The socket lingers while what is queued flushes, so the link keeps its place
           // under `maxRawLinks`, and the occupant hears `linkClosed`, once its channel says
@@ -550,7 +545,7 @@ export class TransportHost {
    *  `maxRawLinks`, after closing the channel so no descriptor leaks. */
   private register(channel: RawLink): number {
     if (this.links.size >= (this.opts.maxRawLinks ?? DEFAULT_MAX_RAW_LINKS)) {
-      this.shut(channel);
+      channel.close(false);
       return 0;
     }
     const linkId = this.nextLinkId++;
@@ -561,8 +556,9 @@ export class TransportHost {
     );
     this.links.set(linkId, link);
     this.idOf.set(channel, linkId);
-    // One read per link in the realm at a time. A pausable adapter is paused at the socket;
-    // otherwise reads are held here. Every read reserves the driver-wide budget first.
+    // One read per link in the realm at a time. An adapter with `resume` reads again only
+    // when resumed; otherwise reads are held here. Every read reserves the driver-wide budget
+    // first.
     // Width of the read in the realm, or -1 for none (an empty read is still in flight).
     let activeBytes = -1;
     // The occupant paused the link: no read reaches it until it resumes.
@@ -588,11 +584,9 @@ export class TransportHost {
       this.dropLink(linkId, link);
     };
     const resume = () => {
-      if (paused || !live()) return;
-      try { channel.setReadable?.(true); }
-      catch { failReadSide(); }
+      if (!paused && live()) channel.resume?.();
     };
-    /** A read finished: drain what was held, oldest first, then read again, a pausable
+    /** A read finished: drain what was held, oldest first, then read again, a resumable
      *  socket once the inbound budget has room. A loop, because with nothing bound a read
      *  finishes synchronously and recursion would grow the stack per read. */
     const releaseRead = () => {
@@ -605,25 +599,19 @@ export class TransportHost {
         if (!dispatchRead(next)) return; // in flight: its settle re-enters here
         releaseActive(); // nothing bound, or a synchronous failure
       }
-      if (channel.setReadable && this.inboundSpent()) this.starved.push(resume);
+      if (channel.resume && this.inboundSpent()) this.starved.push(resume);
       else resume();
     };
-    // A read the platform had already granted still arrives, and waits for the resume.
+    // While paused, no read finishing resumes the socket. A read the platform had already
+    // allowed still arrives, and waits here for the occupant's resume.
     link.pause = (on) => {
       paused = on;
-      if (on) {
-        try { channel.setReadable?.(false); }
-        catch { failReadSide(); }
-      } else if (activeBytes < 0) {
-        releaseRead();
-      }
+      if (!on && activeBytes < 0) releaseRead();
     };
     /** Hand one read to the realm. True when it finished synchronously (nothing bound);
-     *  false when in flight or the link died. */
+     *  false when in flight. */
     const dispatchRead = (bytes: Uint8Array): boolean => {
       activeBytes = bytes.length;
-      try { channel.setReadable?.(false); }
-      catch { releaseActive(); failReadSide(); return false; }
       let result: Promise<Uint8Array> | null;
       writeU32BE(readHead, readHead.length - 4, bytes.length);
       try { result = this.toTransport([readHead, bytes]); }
@@ -637,9 +625,9 @@ export class TransportHost {
       if (!live()) return;
       // Only a platform-framed message can be this large; refuse it before it is copied.
       if (bytes.length > MAX_LINK_READ_BYTES) { failReadSide(); return; }
-      // A pausable socket reads nothing more until it is resumed, so past the budget it waits
-      // for room (`releaseRead`) instead of failing.
-      if (!this.reserveInboundRead(bytes.length, channel.setReadable !== undefined)) { failReadSide(); return; }
+      // A resumable socket reads nothing more until it is resumed, so past the budget it
+      // waits for room (`releaseRead`) instead of failing.
+      if (!this.reserveInboundRead(bytes.length, channel.resume !== undefined)) { failReadSide(); return; }
       if (activeBytes < 0 && !paused) {
         if (dispatchRead(bytes)) releaseRead();
         return;
@@ -707,7 +695,7 @@ export class TransportHost {
       addrs.filter((a) => !a.udp),
       (channel, arrival) => {
         if (!this.available()) {
-          this.shut(channel);
+          channel.close(false);
           return;
         }
         const linkId = this.register(channel);

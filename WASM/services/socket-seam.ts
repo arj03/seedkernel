@@ -5,12 +5,16 @@ export interface RawLink {
   send(bytes: Uint8Array): void;
   /** One message, or an arbitrary slice when `stream` is true. */
   onData(cb: (bytes: Uint8Array) => void): void;
-  /** Stop or start inbound delivery around one transport-realm turn. Optional;
-   *  TransportHost holds reads itself for adapters without platform backpressure. */
-  setReadable?(enabled: boolean): void;
+  /** Allow the next read. An adapter that has it delivers its first read at once and each
+   *  later one only after a call. Optional: for an adapter without platform backpressure,
+   *  which delivers whatever arrives, TransportHost holds reads itself. Never throws, on a
+   *  closed link too. */
+  resume?(): void;
   onClose(cb: () => void): void;
   /** `graceful` permits flushing queued writes, and fires `onClose` once the link is gone;
-   *  TransportHost counts the link until then. A hard close never fires it. */
+   *  TransportHost counts the link until then. A hard close never fires it. Reads may still
+   *  arrive until `onClose`; a consumer that closed the link ignores them. Never throws, on
+   *  a link already closed or gone too. */
   close(graceful?: boolean): void;
   /** Bytes awaiting transmission, drained in send order. This is how
    *  `LinkOutboundOwner` learns what has drained; omit it only when nothing is retained

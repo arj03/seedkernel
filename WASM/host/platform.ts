@@ -111,31 +111,24 @@ export function tcpChannels(net: PlatformNet, silentMs = SILENT_SOCKET_MS): TcpC
       net.close(id, false);
       chans.get(id)?.closed();
     }, silentMs);
-    const entry = {
-      deliver: (bytes: Uint8Array) => {
-        clearTimeout(silent);
-        entry.deliver = (b) => onData(b);
-        onData(bytes);
-      },
+    chans.set(id, {
+      deliver: (bytes) => { clearTimeout(silent); onData(bytes); },
       closed: () => { clearTimeout(silent); chans.delete(id); onClose(); },
-    };
-    chans.set(id, entry);
+    });
     return {
       stream: true,
       remoteAddr,
       send: (bytes) => { net.send(id, bytes); },
       buffered: () => net.buffered(id),
-      // One read per resume, so only enabling needs to be passed on.
-      setReadable: (enabled) => { if (enabled) net.resume(id); },
+      resume: () => { net.resume(id); },
       onData: (cb) => { onData = cb; },
       onClose: (cb) => { onClose = cb; },
       // A hard local close never fires `closed`, so drop the entry here. A graceful one
-      // fires it once the socket is gone, and reads no more.
+      // fires it once the socket is gone.
       close: (graceful) => {
         clearTimeout(silent);
         net.close(id, graceful);
-        if (graceful) entry.deliver = () => {};
-        else chans.delete(id);
+        if (!graceful) chans.delete(id);
       },
     };
   }

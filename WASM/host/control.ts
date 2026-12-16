@@ -33,7 +33,7 @@ function reader(link: RawLink) {
     chunks.push(u8(b));
     have += b.length;
     if (have >= want) wake?.();
-    link.setReadable?.(true);
+    link.resume?.();
   });
   link.onClose(() => { closed = true; wake?.(); });
   return {
