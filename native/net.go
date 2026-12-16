@@ -42,14 +42,9 @@ type netHost struct {
 	fnAccept   qjs.Value
 }
 
-// newNetHost is a netHost with nothing installed yet.
-func newNetHost(el *eventLoop, qc *qjs.Context) *netHost {
-	return &netHost{el: el, qc: qc, chans: map[int64]*sockChannel{}}
-}
-
 // exposeNet installs `__net`, shaped into RawLinks by host/platform.ts.
 func exposeNet(qc *qjs.Context, el *eventLoop) *netHost {
-	n := newNetHost(el, qc)
+	n := &netHost{el: el, qc: qc, chans: map[int64]*sockChannel{}}
 	o := qc.NewObject()
 
 	o.SetPropertyStr("install", qc.Function(func(qc *qjs.Context, args []qjs.Value) (qjs.Value, error) {
@@ -64,7 +59,7 @@ func exposeNet(qc *qjs.Context, el *eventLoop) *netHost {
 
 	o.SetPropertyStr("connect", qc.Function(func(qc *qjs.Context, args []qjs.Value) (qjs.Value, error) {
 		addr := net.JoinHostPort(args[0].String(), strconv.Itoa(int(args[1].Int32())))
-		return qc.NewInt64(n.dial(addr)), nil
+		return qc.NewInt64(n.dial("tcp", addr)), nil
 	}))
 	o.SetPropertyStr("listen", qc.Function(func(qc *qjs.Context, args []qjs.Value) (qjs.Value, error) {
 		bound, err := n.listen(args[0].String(), int(args[1].Int32()))
@@ -85,7 +80,7 @@ func exposeNet(qc *qjs.Context, el *eventLoop) *netHost {
 		if err := checkLocalPath(path, false); err != nil {
 			return qjs.Value{}, err
 		}
-		return qc.NewInt64(n.dialNet("unix", path)), nil
+		return qc.NewInt64(n.dial("unix", path)), nil
 	}))
 	// No answer: the driver has already charged these bytes (sockChannel.send).
 	o.SetPropertyStr("send", qc.Function(func(qc *qjs.Context, args []qjs.Value) (qjs.Value, error) {
@@ -140,10 +135,9 @@ func (n *netHost) take(id int64) *sockChannel {
 	return ch
 }
 
-// dial opens an outbound byte duplex that JS can send on before it connects.
-func (n *netHost) dial(addr string) int64 { return n.dialNet("tcp", addr) }
-
-func (n *netHost) dialNet(network, addr string) int64 {
+// dial opens an outbound byte duplex, over "tcp" or "unix", that JS can send on before it
+// connects.
+func (n *netHost) dial(network, addr string) int64 {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.nextID++
@@ -222,7 +216,7 @@ func (n *netHost) serve(ln net.Listener, bound int) {
 			n.chans[id] = ch
 			n.mu.Unlock()
 			n.el.post(func() {
-				n.invoke(n.fnAccept, n.qc.NewInt32(int32(bound)), n.qc.NewInt64(id), n.qc.NewString(remoteAddr))
+				dispatch(n.qc, "netHost: dispatcher error", n.fnAccept, n.qc.NewInt32(int32(bound)), n.qc.NewInt64(id), n.qc.NewString(remoteAddr))
 				go ch.readLoop()
 			})
 		}
@@ -266,7 +260,7 @@ func (n *netHost) onMsg(id int64) func([]byte, chan<- struct{}) {
 		ab := n.qc.NewArrayBuffer(pending)
 		pending = nil
 		give(copied)
-		n.invoke(n.fnDeliver, n.qc.NewInt64(id), ab)
+		dispatch(n.qc, "netHost: dispatcher error", n.fnDeliver, n.qc.NewInt64(id), ab)
 	}
 	return func(b []byte, done chan<- struct{}) {
 		pending, copied = b, done
@@ -279,12 +273,7 @@ func (n *netHost) onClose(id int64) func() {
 		n.el.post(func() {
 			// Dropped first, so a close from the JS handler is a no-op.
 			n.take(id)
-			n.invoke(n.fnClosed, n.qc.NewInt64(id))
+			dispatch(n.qc, "netHost: dispatcher error", n.fnClosed, n.qc.NewInt64(id))
 		})
 	}
-}
-
-// invoke calls a retained JS dispatcher and frees the arguments.
-func (n *netHost) invoke(fn qjs.Value, args ...qjs.Value) {
-	dispatch(n.qc, "netHost: dispatcher error", fn, args...)
 }

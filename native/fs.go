@@ -56,9 +56,10 @@ func exposeFs(qc *qjs.Context) {
 	o.SetPropertyStr("mkdir", qc.Function(func(qc *qjs.Context, args []qjs.Value) (qjs.Value, error) {
 		return qjs.Value{}, os.MkdirAll(args[0].String(), 0o755)
 	}))
-	o.SetPropertyStr("read", qc.Function(func(qc *qjs.Context, args []qjs.Value) (qjs.Value, error) {
-		// Only absence maps to null; every other failure throws.
-		path, limit := args[0].String(), args[1].Int64()
+	// readAt reads up to length bytes from offset (RawFiles.readRange), or with a limit of
+	// zero or more the whole file, which must be a regular one of at most limit bytes
+	// (RawFiles.read). Only absence maps to null; every other failure throws.
+	readAt := func(qc *qjs.Context, path string, offset, length, limit int64) (qjs.Value, error) {
 		f, err := os.Open(path)
 		if errors.Is(err, os.ErrNotExist) {
 			return qc.NewNull(), nil
@@ -66,44 +67,30 @@ func exposeFs(qc *qjs.Context) {
 			return qjs.Value{}, err
 		}
 		defer f.Close()
-		// Refused before it is read, so a file planted in the store cannot become a host
-		// allocation.
 		fi, err := f.Stat()
 		if err != nil {
 			return qjs.Value{}, err
 		}
-		if !fi.Mode().IsRegular() || fi.Size() > limit {
-			return qjs.Value{}, fmt.Errorf("%s: not a regular file of at most %d bytes", path, limit)
+		if limit >= 0 {
+			// Refused before it is read, so a file planted in the store cannot become a host
+			// allocation.
+			if !fi.Mode().IsRegular() || fi.Size() > limit {
+				return qjs.Value{}, fmt.Errorf("%s: not a regular file of at most %d bytes", path, limit)
+			}
+			length = fi.Size()
 		}
-		b := make([]byte, fi.Size())
-		if _, err := io.ReadFull(f, b); err != nil {
+		b := make([]byte, max(0, min(length, fi.Size()-offset)))
+		n, err := f.ReadAt(b, offset)
+		if err != nil && !errors.Is(err, io.EOF) {
 			return qjs.Value{}, err
 		}
-		return qc.NewArrayBuffer(b), nil
+		return qc.NewArrayBuffer(b[:n]), nil
+	}
+	o.SetPropertyStr("read", qc.Function(func(qc *qjs.Context, args []qjs.Value) (qjs.Value, error) {
+		return readAt(qc, args[0].String(), 0, 0, args[1].Int64())
 	}))
 	o.SetPropertyStr("readRange", qc.Function(func(qc *qjs.Context, args []qjs.Value) (qjs.Value, error) {
-		// Up to length bytes from offset; only those are read (RawFiles.readRange).
-		path, offset, length := args[0].String(), args[1].Int64(), args[2].Int64()
-		f, err := os.Open(path)
-		if errors.Is(err, os.ErrNotExist) {
-			return qc.NewNull(), nil
-		} else if err != nil {
-			return qjs.Value{}, err
-		}
-		defer f.Close()
-		fi, err := f.Stat()
-		if err != nil {
-			return qjs.Value{}, err
-		}
-		n := min(length, fi.Size()-offset)
-		if n < 0 {
-			n = 0
-		}
-		b := make([]byte, n)
-		if _, err := f.ReadAt(b, offset); err != nil && !errors.Is(err, io.EOF) {
-			return qjs.Value{}, err
-		}
-		return qc.NewArrayBuffer(b), nil
+		return readAt(qc, args[0].String(), args[1].Int64(), args[2].Int64(), -1)
 	}))
 	o.SetPropertyStr("write", qc.Function(func(qc *qjs.Context, args []qjs.Value) (qjs.Value, error) {
 		// Bytes borrowed last (qjs.Value.View).

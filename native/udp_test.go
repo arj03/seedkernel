@@ -297,7 +297,7 @@ func TestUdpDualStackNative(t *testing.T) {
 	      at += 5 + n + len;
 	    }
 	  };
-	  const a = __udp.bind(() => {}, 1 << 16, 1 << 22), b = __udp.bind(read, 1 << 16, 1 << 22);
+	  const a = __udp.bind(() => {}, 1 << 16, 1 << 22, 0), b = __udp.bind(read, 1 << 16, 1 << 22, 0);
 	  // [socket u32][len u32]([n u8][ip n][port u16][len u16][bytes])*, as link/udpSend carries it.
 	  const one = (ip, x) => [ip.length, ...ip, b.port >> 8, b.port & 255, 0, 1, x];
 	  const loop6 = new Array(16).fill(0);
@@ -356,7 +356,7 @@ func TestUdpHeldBudgetShared(t *testing.T) {
 	defer client.Close()
 	payload := make([]byte, 1000)
 	for i := 0; i < 2; i++ {
-		port, err := strconv.Atoi(evalString(t, fmt.Sprintf(`__udp.bind(() => {}, 65536, %d).port`, budget)))
+		port, err := strconv.Atoi(evalString(t, fmt.Sprintf(`__udp.bind(() => {}, 65536, %d, 0).port`, budget)))
 		if err != nil {
 			t.Fatal(err)
 		}

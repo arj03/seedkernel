@@ -97,7 +97,7 @@ func (c *sockChannel) send(bytes []byte) {
 	c.queue = append(c.queue, bytes)
 	c.queued += len(bytes)
 	c.mu.Unlock()
-	c.signal()
+	give(c.wake)
 	// Let the woken writer put the frame on the wire now (~10% round-trip latency).
 	runtime.Gosched()
 }
@@ -122,9 +122,6 @@ func (c *sockChannel) waitReadable() bool {
 // resume returns the read token, once a delivery's realm turn has settled; until then
 // excess bytes stay in the socket's receive window.
 func (c *sockChannel) resume() { give(c.readGate) }
-
-// signal nudges the writer without blocking; a spurious wake is harmless.
-func (c *sockChannel) signal() { give(c.wake) }
 
 // give puts a token in ch unless one is already there.
 func give(ch chan<- struct{}) {
@@ -201,7 +198,7 @@ func (c *sockChannel) terminate(flush, notify bool) {
 			conn.Close() // also unblocks a writer mid-Write
 		}
 	}
-	c.signal()
+	give(c.wake)
 	c.resume()
 	give(c.copied)
 	if notify {
@@ -247,22 +244,18 @@ func (c *sockChannel) readLoop() {
 		if !c.waitReadable() {
 			return
 		}
+		// Go's sockets answer bytes or an error: poll.FD reads one or the other, and netFD
+		// turns a zero read into io.EOF.
 		n, err := conn.Read(chunk)
-		if n > 0 {
-			c.onMsg(chunk[:n], c.copied)
-			if n == len(chunk) && n < readMax {
-				chunk = make([]byte, 2*n)
-			} else if n < len(chunk)/4 && len(chunk) > readMin {
-				chunk = make([]byte, len(chunk)/2)
-			}
-		} else if err == nil {
-			// No delivery, so no realm turn returns the token, and nothing holds the buffer.
-			c.resume()
-			give(c.copied)
-		}
 		if err != nil {
 			c.fail()
 			return
+		}
+		c.onMsg(chunk[:n], c.copied)
+		if n == len(chunk) && n < readMax {
+			chunk = make([]byte, 2*n)
+		} else if n < len(chunk)/4 && len(chunk) > readMin {
+			chunk = make([]byte, len(chunk)/2)
 		}
 	}
 }

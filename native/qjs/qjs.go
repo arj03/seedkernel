@@ -322,15 +322,12 @@ func (r *Runtime) Context() *Context { return r.ctxt }
 
 // Close tears down the module and its wazero runtime; the shared cache stays open.
 func (r *Runtime) Close() {
-	if r == nil || r.mod == nil {
+	if r.mod == nil {
 		return
 	}
-	r.mod.Close(r.ctx)
+	// Closing the runtime closes the module in it.
+	r.wrt.Close(r.ctx)
 	r.mod = nil
-	if r.wrt != nil {
-		r.wrt.Close(r.ctx)
-		r.wrt = nil
-	}
 	r.release()
 }
 

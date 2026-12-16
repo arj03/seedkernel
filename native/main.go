@@ -185,7 +185,7 @@ func main() {
 	// shares from the compile cache.
 	_, engine, err := hostParts(genesisHost)
 	if err == nil {
-		ldr, err = newLoader(engine, os.Args[1:], genesisHost)
+		ldr, err = newLoader(engine, os.Args[1:])
 	}
 	if err != nil {
 		fatal("seedkernel", err)

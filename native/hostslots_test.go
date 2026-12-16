@@ -30,7 +30,7 @@ func TestMain(m *testing.M) {
 	// tests stand one up as main does.
 	_, engine, err := hostParts(genesisHost)
 	if err == nil {
-		ldr, err = newLoader(engine, []string{}, genesisHost)
+		ldr, err = newLoader(engine, []string{})
 	}
 	if err != nil {
 		panic(err)

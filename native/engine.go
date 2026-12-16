@@ -192,44 +192,36 @@ func newEngineInstance(qc *qjs.Context, bytes []byte, importObject qjs.Value, bo
 		if module == "wasi_snapshot_preview1" && !bounded {
 			continue
 		}
-		// A module's host crypto is answered here, not by the host realm.
+		var f api.GoModuleFunc
 		if module == hostCryptoModule && bounded {
+			// A module's host crypto is answered here, not by the host realm.
 			if crypto == nil {
 				crypto = moduleCrypto()
 			}
-			f := crypto[name]
-			if f == nil {
+			if f = crypto[name]; f == nil {
 				return nil, fmt.Errorf("engine: no host crypto %s", name)
 			}
-			b := builders[module]
-			if b == nil {
-				b = e.rt.NewHostModuleBuilder(module)
-				builders[module] = b
+		} else {
+			ns := importObject.GetPropertyStr(module)
+			if !ns.IsObject() {
+				ns.Free()
+				return nil, fmt.Errorf("engine: no handlers for import module %s", module)
 			}
-			b.NewFunctionBuilder().WithGoModuleFunction(f, def.ParamTypes(), def.ResultTypes()).Export(name)
-			continue
-		}
-		ns := importObject.GetPropertyStr(module)
-		if !ns.IsObject() {
+			fn := ns.GetPropertyStr(name)
 			ns.Free()
-			return nil, fmt.Errorf("engine: no handlers for import module %s", module)
+			if !fn.IsObject() {
+				fn.Free()
+				return nil, fmt.Errorf("engine: import %s.%s has no handler", module, name)
+			}
+			e.imports = append(e.imports, fn)
+			f = importHandler(qc, fn, def.ParamTypes(), def.ResultTypes())
 		}
-		fn := ns.GetPropertyStr(name)
-		ns.Free()
-		if !fn.IsObject() {
-			fn.Free()
-			return nil, fmt.Errorf("engine: import %s.%s has no handler", module, name)
-		}
-		e.imports = append(e.imports, fn)
 		b := builders[module]
 		if b == nil {
 			b = e.rt.NewHostModuleBuilder(module)
 			builders[module] = b
 		}
-		b.NewFunctionBuilder().
-			WithGoModuleFunction(importHandler(qc, fn, def.ParamTypes(), def.ResultTypes()),
-				def.ParamTypes(), def.ResultTypes()).
-			Export(name)
+		b.NewFunctionBuilder().WithGoModuleFunction(f, def.ParamTypes(), def.ResultTypes()).Export(name)
 	}
 	for module, b := range builders {
 		if _, err := b.Instantiate(ctx); err != nil {
@@ -317,18 +309,11 @@ func (e *engineInstance) export(name string) (int, error) {
 }
 
 // call runs export `handle` with numeric arguments and answers its result as a number.
-// Arguments past the export's parameters are ignored, so a caller can pass a fixed count.
+// Arguments past the export's parameters are ignored, so a caller can pass a fixed count. A
+// handle or an argument it lacks panics, which reaches JS as a throw, and a call on an
+// instance its deadline closed traps.
 func (e *engineInstance) call(qc *qjs.Context, callCtx context.Context, handle int64, args []qjs.Value) (qjs.Value, error) {
-	if e.mod == nil || e.mod.IsClosed() {
-		return qjs.Value{}, errors.New("engine: instance is closed")
-	}
-	if handle < 0 || handle >= int64(len(e.exports)) {
-		return qjs.Value{}, errors.New("engine: no such export handle")
-	}
 	x := e.exports[handle]
-	if len(args) < len(x.params) {
-		return qjs.Value{}, fmt.Errorf("engine: %s takes %d arguments, not %d", x.name, len(x.params), len(args))
-	}
 	if x.depth == len(x.fns) {
 		x.fns = append(x.fns, e.mod.ExportedFunction(x.name))
 		x.stacks = append(x.stacks, make([]uint64, max(len(x.params), len(x.results), 1)))

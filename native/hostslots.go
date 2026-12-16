@@ -35,7 +35,7 @@ type loader struct {
 
 // newLoader stands the realm up on engine, the genesis blob's, with the script's `Loader`
 // over the command line.
-func newLoader(engine []byte, argv []string, genesis []byte) (*loader, error) {
+func newLoader(engine []byte, argv []string) (*loader, error) {
 	rt, err := qjs.New(engine)
 	if err != nil {
 		return nil, fmt.Errorf("loader: %w", err)
@@ -71,7 +71,7 @@ func newLoader(engine []byte, argv []string, genesis []byte) (*loader, error) {
 	err = l.call(loaderScript, nil)
 	if err == nil {
 		err = l.call(`globalThis.__loader = new Loader(__fs, __a0.split('\0').slice(1), new Uint8Array(__a1),
-			__a2 || undefined, bridge.log, bridge.after)`, nil, args.String(), genesis,
+			__a2 || undefined, bridge.log, bridge.after)`, nil, args.String(), genesisHost,
 			os.Getenv("SEEDKERNEL_HOST_HEALTH_MS"))
 	}
 	if err == nil {

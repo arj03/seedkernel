@@ -128,11 +128,7 @@ func exposeUdp(qc *qjs.Context, el *eventLoop) *udpHost {
 	o.SetPropertyStr("bind", qc.Function(func(qc *qjs.Context, args []qjs.Value) (qjs.Value, error) {
 		// Go binds [::] dual-stack where the machine has IPv6, and 0.0.0.0 where it has not, on
 		// the port asked for, or one the OS picks for 0.
-		port := 0
-		if len(args) > 3 {
-			port = int(args[3].Int32())
-		}
-		conn, err := net.ListenUDP("udp", &net.UDPAddr{Port: port})
+		conn, err := net.ListenUDP("udp", &net.UDPAddr{Port: int(args[3].Int32())})
 		if err != nil {
 			return qjs.Value{}, err
 		}

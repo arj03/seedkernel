@@ -87,7 +87,7 @@ func testLoader(t *testing.T) (*loader, string) {
 	t.Helper()
 	bootRealm(t)
 	data := filepath.Join(t.TempDir(), "data")
-	l, err := newLoader(testEngine(t), []string{"--dir", data, "--host-updates", "next"}, genesisHost)
+	l, err := newLoader(testEngine(t), []string{"--dir", data, "--host-updates", "next"})
 	if err != nil {
 		t.Fatal(err)
 	}
