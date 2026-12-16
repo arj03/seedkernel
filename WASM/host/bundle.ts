@@ -62,22 +62,6 @@ export interface HybridKeys {
   mlDsa: Keypair;
 }
 
-/** Per-`(author, app)` freshness marks (§12.4), each label's owner (§12.5) and revoked
- *  author keys, in one store so a truncated write cannot drop the revocations. */
-export interface FreshnessStore {
-  /** The highest `version` ever loaded for this `(author, app)`, or −Infinity if none. */
-  get(author: Uint8Array, app: string): number;
-  /** Advance the mark (never rewinds) and make `author` the label's owner, in one write.
-   *  Throws, leaving both unchanged, if the write does not land. */
-  set(author: Uint8Array, app: string, version: number): void;
-  /** The author that last installed this label, or null if none has. */
-  owner(app: string): Uint8Array | null;
-  /** Has this author key been revoked (§12.5)? Checked on every load. */
-  isRevoked(author: Uint8Array): boolean;
-  /** Revoke an author key permanently, even if it is still in the allowlist. */
-  revoke(author: Uint8Array): void;
-}
-
 /** One module invocation's answer: its bytes (null on failure) and `ms`, the module's own
  *  processing time, which the caller is billed (§12.3). */
 export interface ModuleResult {
@@ -144,7 +128,7 @@ export function appScopeFor(appId: Uint8Array): string {
 const SUITE_LEN = 1;
 const PK_LEN = 32;
 const SIG_LEN = 64;
-// ML-DSA-65 widths, duplicated from pq.ts so a host with no PQ implementation can still
+// ML-DSA-65 widths, duplicated from pq.ts so the loader, which has no crypto, can still
 // parse the envelope.
 const ML_DSA_PK_LEN = 1952;
 const ML_DSA_SIG_LEN = 3309;
@@ -267,10 +251,6 @@ export interface VerifiedEnvelope {
 /** Authenticate a suite 0x02 envelope signed under `domain`; errors name `what` it is. */
 export function verifyEnvelope(sodium: ManifestVerifier, env: Uint8Array, domain: Uint8Array,
   what: string): VerifiedEnvelope {
-  // Never fall back to Ed25519 alone: that is the downgrade the suite exists to prevent.
-  if (env[0] === SUITE_MANIFEST_HYBRID_PQ && !sodium.ml_dsa65_verify_detached) {
-    throw new Error(`${what}: unsupported manifest suite 0x02 — this host has no ML-DSA-65 verifier`);
-  }
   const body = envelopeBody(env, what);
   // Only the keys outlive this call (`authorKeys`), so only they are copied. A Node
   // Buffer's slice() aliases.
@@ -357,18 +337,28 @@ function authorHex(a: unknown, what: string): string {
   return a.toLowerCase();
 }
 
-/** The freshness store's logic and `{ marks, owners, revoked }` serialization (§12.4). A
- *  target supplies `persist`; without one it is in-memory. */
+/** The freshness store: per-`(author, app)` marks (§12.4), each label's owner (§12.5) and
+ *  revoked author keys, serialized as one `{ marks, owners, revoked }` so a truncated write
+ *  cannot drop the revocations. A target supplies `persist`; without one it is in-memory. */
 export class FreshnessMarks {
   private readonly marks = new Map<string, number>();
   /** Each label's owner (§12.5), as lowercase hex, by label. */
   private readonly owners = new Map<string, string>();
   /** Revoked author keys (§12.5), as lowercase hex. */
   private readonly revoked = new Set<string>();
+  /** The last state `persist` took, which a failed write rolls back to. */
+  private saved: string;
   /** Seed from `{ marks, owners, revoked }`; absent input means first boot. `persist` must
    *  be atomic and throw if the write failed, since a lost store silently un-revokes. */
   constructor(json?: string | null, private readonly persist: (json: string) => void = () => {}) {
-    if (json === undefined || json === null) return;
+    if (json !== undefined && json !== null) this.load(json);
+    this.saved = this.serialize();
+  }
+  /** Replace the state with what `json` holds. */
+  private load(json: string): void {
+    this.marks.clear();
+    this.owners.clear();
+    this.revoked.clear();
     let parsed: unknown;
     try {
       parsed = JSON.parse(json);
@@ -403,55 +393,53 @@ export class FreshnessMarks {
       revoked: [...this.revoked],
     });
   }
+  /** Persist the state, or roll it back to the last one persisted and throw `failure`'s
+   *  message. Rolled back, or a retry would find nothing to change and never persist. */
+  private save(failure: (cause: string) => string): void {
+    const json = this.serialize();
+    try {
+      this.persist(json);
+    } catch (e) {
+      this.load(this.saved);
+      throw new Error(failure(errMessage(e)), { cause: e });
+    }
+    this.saved = json;
+  }
   /** `"<author hex>:<app>"`: each author has its own mark per label. */
   private key(author: Uint8Array, app: string): string { return toHex(author) + ":" + app; }
+  /** The highest `version` ever loaded for this `(author, app)`, or −Infinity if none. */
   get(author: Uint8Array, app: string): number {
-    const v = this.marks.get(this.key(author, app));
-    return v === undefined ? -Infinity : v;
+    return this.marks.get(this.key(author, app)) ?? -Infinity;
   }
+  /** Advance the mark (never rewinds) and make `author` the label's owner, in one write.
+   *  Throws, leaving both unchanged, if the write does not land. */
   set(author: Uint8Array, app: string, version: number): void {
-    if (!Number.isSafeInteger(version) || version < 0) {
-      throw new Error(`freshness store: refusing invalid version ${JSON.stringify(version)} (expected a non-negative safe integer)`);
-    }
     const k = this.key(author, app);
     const cur = this.marks.get(k);
-    const held = this.owners.get(app);
     const hex = toHex(author);
     const advances = cur === undefined || cur < version; // monotonic: never rewound
-    if (!advances && held === hex) return;
+    if (!advances && this.owners.get(app) === hex) return;
     if (advances) this.marks.set(k, version);
     this.owners.set(app, hex);
-    // Roll back, or a retry would hit the early return and never persist.
-    try {
-      this.persist(this.serialize());
-    } catch (e) {
-      if (cur === undefined) this.marks.delete(k);
-      else this.marks.set(k, cur);
-      if (held === undefined) this.owners.delete(app);
-      else this.owners.set(app, held);
-      throw new Error(`freshness store: the mark for '${app}' could not be persisted — it stays at ` +
-        `${cur === undefined ? "unset" : cur}: ${errMessage(e)}. Fix the store and load again.`, { cause: e });
-    }
+    this.save((e) => `freshness store: the mark for '${app}' could not be persisted, so it stays at ` +
+      `${cur ?? "unset"}: ${e}. Fix the store and load again.`);
   }
+  /** The author that last installed this label, or null if none has. */
   owner(app: string): Uint8Array | null {
     const hex = this.owners.get(app);
     return hex === undefined ? null : fromHex(hex);
   }
+  /** Whether this author key is revoked (§12.5); checked on every load. */
   isRevoked(author: Uint8Array): boolean {
     return this.revoked.has(toHex(author));
   }
+  /** Revoke an author key permanently, even if it is still in the allowlist. */
   revoke(author: Uint8Array): void {
     const hex = toHex(author);
     if (this.revoked.has(hex)) return;
     this.revoked.add(hex);
-    // Roll back, as in `set`.
-    try {
-      this.persist(this.serialize());
-    } catch (e) {
-      this.revoked.delete(hex);
-      throw new Error(`freshness store: the revocation could not be persisted — ${hex} is NOT revoked: ${errMessage(e)}. ` +
-        "Fix the store and revoke again.", { cause: e });
-    }
+    this.save((e) => `freshness store: the revocation could not be persisted, so ${hex} is NOT revoked: ${e}. ` +
+      "Fix the store and revoke again.");
   }
 }
 

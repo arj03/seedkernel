@@ -2,7 +2,7 @@
 // table, load order, and which host services this node offers. Targets only swap platform
 // members; signed bundles are the only way to fill a slot (§12.4).
 import { denyAll, checkHostGates, type Admit } from "./policy.js";
-import { appScopeFor, FreshnessMarks, genesisHash, reachesLink, verifyBundle, loadBundleModules, type FreshnessStore, type JsonObject, type LoadedBundle, type ManifestVerifier, type PureModuleLoader, type PureModules } from "./bundle.js";
+import { appScopeFor, FreshnessMarks, genesisHash, reachesLink, verifyBundle, loadBundleModules, type JsonObject, type LoadedBundle, type ManifestVerifier, type PureModuleLoader, type PureModules } from "./bundle.js";
 import { createGuestSeam, GUEST_ENTRYPOINTS, KIND_ENTRYPOINTS, type SeamCrypto, type HostCall, type LocalCall } from "./guest-seam.js";
 import { createSlotTable } from "./slot-table.js";
 import { DEFAULT_GUEST_DEADLINE_MS, DEFAULT_MAX_OUTSTANDING_HOST_CALL_BYTES, DEFAULT_MAX_OUTSTANDING_HOST_CALLS, DEFAULT_REALM_MEMORY_BYTES } from "./wasm-limits.js";
@@ -168,7 +168,7 @@ export interface BootShellOptions {
   admit?: Admit;
   services?: NodeServices;
   /** Persisted bundle-freshness store (§12.4). Default: in-memory `FreshnessMarks`. */
-  freshnessStore?: FreshnessStore;
+  freshnessStore?: FreshnessMarks;
   /** Builder for a bundle's private modules (§4). Default: the worker-backed `ModuleTable`. */
   modules?: PureModuleLoader;
   /** Confined realm factory (§12.3). Default: realms on WebAssembly (engine-web.ts), imported

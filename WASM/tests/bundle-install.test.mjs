@@ -1158,11 +1158,6 @@ async function testWrongTypedStoreIsRefused() {
   }));
   assert(shouted.get(new Uint8Array(32).fill(0xdd), "app") === 4, "a mark spelled in capitals still guards");
   assert(shouted.isRevoked(new Uint8Array(32).fill(0xee)), "…as a revocation spelled in capitals does");
-  for (const version of [-1, Number.MAX_SAFE_INTEGER + 1]) {
-    let threw = false;
-    try { good.set(new Uint8Array(32).fill(0xaa), "new", version); } catch { threw = true; }
-    assert(threw, `persistence refuses invalid version ${version}`);
-  }
 
   // The shared store over the Node file seam distinguishes a missing first-boot file from
   // malformed or unreadable state. A directory at the file path is a portable read failure

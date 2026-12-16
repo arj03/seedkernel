@@ -4,7 +4,7 @@
 // commit, since what they read may have changed by then. The default is deny-all.
 
 import { errMessage, isHex64, isRecord, toHex } from "./util.js";
-import { type FreshnessStore, type VerifiedBundle } from "./bundle.js";
+import { type FreshnessMarks, type VerifiedBundle } from "./bundle.js";
 
 /** The admission seam. Return `true` to admit, `false` to reject silently, or throw to
  *  reject with a reason. */
@@ -20,7 +20,7 @@ export const admitAll: Admit = () => true;
  *  interactive consent dialog. Equal versions reload, transport included. Synchronous and
  *  read from the store on each call, because install asks again in the commit window,
  *  which cannot await, and a `revoke` or another load may have changed either fact. */
-export function checkHostGates(v: VerifiedBundle, store: FreshnessStore): void {
+export function checkHostGates(v: VerifiedBundle, store: FreshnessMarks): void {
   if (store.isRevoked(v.author)) {
     throw new Error(`bundle: author ${toHex(v.author)} is revoked on this host — refusing ${v.manifest.app} v${v.manifest.version}`);
   }

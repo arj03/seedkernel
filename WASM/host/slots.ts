@@ -94,14 +94,13 @@ export class Loader {
   private readonly mode: string;
   private readonly dir: string;
   private readonly genesis: Slot;
-  /** The pending host on trial, which its health window commits. */
+  /** The pending host on trial, which its health window commits. Each boot loads its own,
+   *  so a health timer from an earlier boot finds another here and commits nothing. */
   private trial: Slot | null = null;
   /** Set once the booted host's operator flow has ended with the node serving. */
   private serving = false;
   /** A host staged under "now" while the operator flow ran, booted once it ends. */
   private bootAfterFlow = false;
-  /** Counts boots, so a health timer from an earlier boot commits nothing. */
-  private gen = 0;
 
   /** `healthMs` is SEEDKERNEL_HOST_HEALTH_MS, which shortens the window for tests; `after`
    *  is the loader's clock, which runs the window. */
@@ -169,7 +168,6 @@ export class Loader {
   choose(): Uint8Array {
     this.serving = false;
     if (this.fixed) return this.fixed;
-    this.gen++;
     this.trial = null;
     const base = this.base();
     if (this.files.size(this.path("pending.skb")) < 0) return base.env;
@@ -227,8 +225,8 @@ export class Loader {
       this.files.remove(this.path("tried"));
       this.trial = null;
     } else if (this.trial && !again) {
-      const gen = this.gen;
-      this.after(this.windowMs, () => this.commit(gen));
+      const trial = this.trial;
+      this.after(this.windowMs, () => this.commit(trial));
     }
     return again;
   }
@@ -236,9 +234,8 @@ export class Loader {
   /** Make the host on trial the committed one, which raises the floor to it. One it staged
    *  meanwhile stays pending, for a trial of its own. A crash between the write and the
    *  removal leaves pending at the floor, which the next start drops. */
-  private commit(gen: number): void {
-    const trial = this.trial;
-    if (!trial || this.gen !== gen) return;
+  private commit(trial: Slot): void {
+    if (this.trial !== trial) return;
     try {
       this.files.write(this.path("committed.skb"), trial.env, true);
     } catch (err) {
