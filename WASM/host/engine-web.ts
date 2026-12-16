@@ -12,8 +12,7 @@ let qjsBytes: Promise<Uint8Array> | undefined;
  *  the one a page stages. */
 function loadQjs(): Promise<Uint8Array> {
   const url = new URL("../host-web.skb", import.meta.url);
-  const node = globalThis.process?.versions?.node;
-  return qjsBytes ??= (node
+  return qjsBytes ??= (globalThis.process?.versions?.node
     ? import("node:fs/promises").then(({ readFile }) => readFile(url)).then((b) => new Uint8Array(b))
     : fetch(url).then((r) => {
       // A page that does not serve the file answers with an error page, which would

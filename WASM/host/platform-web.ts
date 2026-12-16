@@ -51,48 +51,41 @@ function wasiImports(module: WebAssembly.Module, memory: () => WebAssembly.Memor
   return fns as Record<string, () => number>;
 }
 
-/** `imports` with the engine's WASI beside them, and the view of the instance they link. */
-function link(mod: WebAssembly.Module, imports: EngineImports) {
-  let memory!: WebAssembly.Memory;
-  const all = { ...imports, wasi_snapshot_preview1: wasiImports(mod, () => memory) } as WebAssembly.Imports;
-  const view = (instance: WebAssembly.Instance): EngineInstance => {
-    const exports = instance.exports as Record<string, unknown>;
-    memory = Object.values(exports).find((v) => v instanceof WebAssembly.Memory) as WebAssembly.Memory;
-    // A reactor initializes wasi-libc once, before any other export.
-    (exports._initialize as (() => void) | undefined)?.();
-    return {
-      exported: (name) => {
-        const fn = exports[name];
-        if (typeof fn !== "function") throw new Error(`engine: no export "${name}"`);
-        return fn as (...args: number[]) => number;
-      },
-      grow: (pages) => { try { return memory.grow(pages); } catch { return -1; } },
-      global: (name) => {
-        const g = exports[name];
-        return g instanceof WebAssembly.Global ? Number(g.value) : null;
-      },
-      read: (ptr, len) => new Uint8Array(memory.buffer, ptr, len).slice(),
-      view: (ptr, len) => new Uint8Array(memory.buffer, ptr, len),
-      write: (ptr, bytes) => { new Uint8Array(memory.buffer).set(bytes, ptr); },
-      // Nothing to release: the instance goes with its last reference.
-      dispose: () => {},
-    };
-  };
-  return { all, view };
-}
-
 /** Compiled modules by their bytes, so a realm per app compiles the engine once. */
 const compiled = new WeakMap<Uint8Array, WebAssembly.Module>();
-/** The engine table over WebAssembly, synchronous as the platform ABI's is. Chromium
- *  compiles a module the size of qjs.wasm synchronously on a page's main thread. */
+/** The engine table over WebAssembly, synchronous as the platform ABI's is: `imports` with
+ *  the engine's WASI beside them. Chromium compiles a module the size of qjs.wasm
+ *  synchronously on a page's main thread. */
 export const syncWebEngine = (wasm: Uint8Array, imports: EngineImports): EngineInstance => {
   let mod = compiled.get(wasm);
   if (!mod) {
     mod = new WebAssembly.Module(wasm as BufferSource);
     compiled.set(wasm, mod);
   }
-  const { all, view } = link(mod, imports);
-  return view(new WebAssembly.Instance(mod, all));
+  let memory!: WebAssembly.Memory;
+  const instance = new WebAssembly.Instance(mod,
+    { ...imports, wasi_snapshot_preview1: wasiImports(mod, () => memory) } as WebAssembly.Imports);
+  const exports = instance.exports as Record<string, unknown>;
+  memory = Object.values(exports).find((v) => v instanceof WebAssembly.Memory) as WebAssembly.Memory;
+  // A reactor initializes wasi-libc once, before any other export.
+  (exports._initialize as (() => void) | undefined)?.();
+  return {
+    exported: (name) => {
+      const fn = exports[name];
+      if (typeof fn !== "function") throw new Error(`engine: no export "${name}"`);
+      return fn as (...args: number[]) => number;
+    },
+    grow: (pages) => { try { return memory.grow(pages); } catch { return -1; } },
+    global: (name) => {
+      const g = exports[name];
+      return g instanceof WebAssembly.Global ? Number(g.value) : null;
+    },
+    read: (ptr, len) => new Uint8Array(memory.buffer, ptr, len).slice(),
+    view: (ptr, len) => new Uint8Array(memory.buffer, ptr, len),
+    write: (ptr, bytes) => { new Uint8Array(memory.buffer).set(bytes, ptr); },
+    // Nothing to release: the instance goes with its last reference.
+    dispose: () => {},
+  };
 };
 
 /** Fill `out` from the platform CSPRNG (WebCrypto, on Node and in browsers), which fills
@@ -108,27 +101,19 @@ function fillRandom(out: Uint8Array): Uint8Array {
 export const randomBytes = (n: number): Uint8Array => fillRandom(new Uint8Array(n));
 
 /** AES-256-GCM by WebCrypto, which answers only asynchronously. A page has no SHA-256 of its
- *  own, so the host hashes with libsodium (abi.ts). */
-const subtle = (): SubtleCrypto => {
+ *  own, so the host hashes with libsodium (abi.ts). Every argument is read before this
+ *  returns, as the seam's borrowed views require: WebCrypto copies what it is called with,
+ *  and what waits behind the key import is copied first. */
+function gcm(use: "encrypt" | "decrypt", key: Uint8Array, nonce: Uint8Array, ad: Uint8Array, msg: Uint8Array): Promise<ArrayBuffer> {
   const s = globalThis.crypto?.subtle;
   if (!s) throw new Error("platform: no WebCrypto (globalThis.crypto.subtle) available");
-  return s;
-};
-const gcmKey = (key: Uint8Array, use: KeyUsage) =>
-  subtle().importKey("raw", key as BufferSource, "AES-GCM", false, [use]);
-/** Every argument is read before these return, as the seam's borrowed views require: WebCrypto
- *  copies what it is called with, and what waits behind the key import is copied first. */
+  const params = { name: "AES-GCM", iv: nonce.slice(), additionalData: ad.slice() };
+  const data = msg.slice();
+  return s.importKey("raw", key as BufferSource, "AES-GCM", false, [use]).then((k) => s[use](params, k, data));
+}
 export const webSymmetric: Pick<HostBridge, "aesGcmSeal" | "aesGcmOpen"> = {
-  aesGcmSeal: (key, nonce, ad, pt) => {
-    const params = { name: "AES-GCM", iv: nonce.slice(), additionalData: ad.slice() };
-    const msg = pt.slice();
-    return gcmKey(key, "encrypt").then((k) => subtle().encrypt(params, k, msg));
-  },
-  aesGcmOpen: (key, nonce, ad, ct) => {
-    const params = { name: "AES-GCM", iv: nonce.slice(), additionalData: ad.slice() };
-    const msg = ct.slice();
-    return gcmKey(key, "decrypt").then((k) => subtle().decrypt(params, k, msg)).catch(() => null);
-  },
+  aesGcmSeal: (key, nonce, ad, pt) => gcm("encrypt", key, nonce, ad, pt),
+  aesGcmOpen: (key, nonce, ad, ct) => gcm("decrypt", key, nonce, ad, ct).catch(() => null),
 };
 
 // ── the platform ─────────────────────────────────────────────────────────────

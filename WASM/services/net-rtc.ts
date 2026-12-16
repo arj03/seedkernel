@@ -22,7 +22,7 @@
 // safe; a console peer passes its own `peerConnectionFactory`.
 import { MessageChannel } from "./net-channel.js";
 import { type Arrival, type ChannelFactory, type ListenAddress, type RawLink } from "./socket-seam.js";
-import { enc, dec, isRecord } from "../host/util.js";
+import { concatBytes, enc, dec, isRecord } from "../host/util.js";
 
 export interface RtcNetworkOptions {
   /** Factory for the underlying RTCPeerConnection. Defaults to the platform global; a
@@ -39,7 +39,6 @@ export const RTC_CHUNK_BYTES = 48 * 1024;
 export class RtcChannel extends MessageChannel {
   /** Exposes chunked RTC messages as a byte stream, preserving large writes. */
   readonly stream = true;
-  constructor(dc: RTCDataChannel) { super(dc); }
   protected override write(bytes: Uint8Array): void {
     for (let off = 0; off < bytes.length; off += RTC_CHUNK_BYTES) {
       super.write(bytes.subarray(off, Math.min(bytes.length, off + RTC_CHUNK_BYTES)));
@@ -54,15 +53,6 @@ export class RtcChannel extends MessageChannel {
  *  candidate, an ICE restart. A candidate is its four W3C fields separated by NUL (which
  *  SDP and ICE never contain), with an absent field left empty. */
 export const RTC_TAG = { OFFER: 0x6f, ANSWER: 0x61, CANDIDATE: 0x63, STATE: 0x73, RESTART: 0x72 } as const;
-
-/** One message on the negotiation link. */
-function message(tag: number, text = ""): Uint8Array {
-  const body = enc.encode(text);
-  const out = new Uint8Array(1 + body.length);
-  out[0] = tag;
-  out.set(body, 1);
-  return out;
-}
 
 function candidateText(c: RTCIceCandidateInit): string {
   return [c.candidate ?? "", c.sdpMid ?? "", c.sdpMLineIndex?.toString() ?? "", c.usernameFragment ?? ""].join("\0");
@@ -150,8 +140,9 @@ class RtcNegotiation implements RawLink {
     for (const c of held) this.up(RTC_TAG.CANDIDATE, c);
   }
 
+  /** One message up the negotiation link, `[tag u8][UTF-8 text]`. */
   private up(tag: number, text: string): void {
-    this.onMsg?.(message(tag, text));
+    this.onMsg?.(concatBytes([Uint8Array.of(tag), enc.encode(text)]));
   }
 
   /** Run one platform operation after every earlier one. A rejection means the platform
