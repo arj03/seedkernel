@@ -23,7 +23,6 @@ const host = globalThis as unknown as PlatformDispatchers;
 const hostTimers = new Set<ReturnType<typeof setTimeout>>();
 const loaderSetTimeout = globalThis.setTimeout, loaderClearTimeout = globalThis.clearTimeout;
 
-const genesis = packageHostBlob();
 let loader!: Loader;
 /** The running host blob. */
 let blob!: Uint8Array;
@@ -75,7 +74,7 @@ async function restart(): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  loader = new Loader(nodeRawFiles, process.argv.slice(2), genesis, process.env.SEEDKERNEL_HOST_HEALTH_MS,
+  loader = new Loader(nodeRawFiles, process.argv.slice(2), packageHostBlob(), process.env.SEEDKERNEL_HOST_HEALTH_MS,
     (line) => { console.error("  host   " + line); },
     (ms, fn) => { loaderSetTimeout(fn, ms).unref(); });
   Object.assign(globalThis, {

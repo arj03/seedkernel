@@ -44,13 +44,10 @@ function wasiImports(module: WebAssembly.Module, memory: () => WebAssembly.Memor
   }) as never;
   // The engine creates no runtime without entropy: it seeds the hash tables and Math.random.
   fns.random_get = ((ptr: number, len: number): number => {
-    // getRandomValues fills at most 64 KiB per call.
-    for (let off = 0; off < len; off += 65536) {
-      crypto.getRandomValues(new Uint8Array(memory().buffer, ptr + off, Math.min(65536, len - off)));
-    }
+    fillRandom(new Uint8Array(memory().buffer, ptr, len));
     return ERRNO_SUCCESS;
   }) as never;
-  fns.proc_exit =(() => { throw new Error("engine: proc_exit"); }) as never;
+  fns.proc_exit = (() => { throw new Error("engine: proc_exit"); }) as never;
   return fns as Record<string, () => number>;
 }
 
@@ -98,19 +95,17 @@ export const syncWebEngine = (wasm: Uint8Array, imports: EngineImports): EngineI
   return view(new WebAssembly.Instance(mod, all));
 };
 
-/** WebCrypto fills at most this much per `getRandomValues` call. */
-const RANDOM_DRAW_BYTES = 65536;
-
-/** `n` bytes from the platform CSPRNG (WebCrypto, on Node and in browsers): the entropy
- *  the host's crypto draws for libsodium's `randombytes_buf`, whose wasm build would
- *  otherwise draw one byte per call, and for ML-DSA-65's signing hedge. */
-export function randomBytes(n: number): Uint8Array {
-  const out = new Uint8Array(n);
-  const c = globalThis.crypto;
-  if (!c?.getRandomValues) throw new Error("platform: no CSPRNG (globalThis.crypto.getRandomValues) available");
-  for (let at = 0; at < n; at += RANDOM_DRAW_BYTES) c.getRandomValues(out.subarray(at, at + RANDOM_DRAW_BYTES));
+/** Fill `out` from the platform CSPRNG (WebCrypto, on Node and in browsers), which fills
+ *  at most 64 KiB per call. */
+function fillRandom(out: Uint8Array): Uint8Array {
+  for (let at = 0; at < out.length; at += 65536) crypto.getRandomValues(out.subarray(at, at + 65536));
   return out;
 }
+
+/** `n` bytes from the platform CSPRNG: the entropy the host's crypto draws for libsodium's
+ *  `randombytes_buf`, whose wasm build would otherwise draw one byte per call, and for
+ *  ML-DSA-65's signing hedge. */
+export const randomBytes = (n: number): Uint8Array => fillRandom(new Uint8Array(n));
 
 /** AES-256-GCM by WebCrypto, which answers only asynchronously. A page has no SHA-256 of its
  *  own, so the host hashes with libsodium (abi.ts). */

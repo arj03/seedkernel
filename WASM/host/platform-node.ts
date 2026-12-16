@@ -187,7 +187,7 @@ export function nodePlatform(o: NodePlatformOptions = {}): Required<Platform> & 
       for (const socket of [...sockets.values(), ...lingering.values()]) socket.destroy();
       sockets.clear();
       lingering.clear();
-      for (const server of servers.splice(0)) server.close();
+      net.closeListeners();
       udp.closeAll();
       web.teardown();
       limits = null;

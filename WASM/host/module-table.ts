@@ -1,10 +1,7 @@
 // The JS target's private pure-module builder (§3, §4). Calls are bounded by killing the
 // worker. The native target returns the same interface over a wazero handle.
 
-import {
-  DEFAULT_GUEST_DEADLINE_MS,
-  DEFAULT_SCRATCH_SIZE,
-} from "./wasm-limits.js";
+import { DEFAULT_GUEST_DEADLINE_MS, DEFAULT_SCRATCH_SIZE } from "./wasm-limits.js";
 import { MODULE_FAILED, moduleSet, type ModuleResult, type PureModuleLoader, type PureModules } from "./bundle.js";
 import { hostCryptoImports, moduleShims, scratchModule } from "./pure-module.js";
 import { errMessage } from "./util.js";
@@ -150,9 +147,7 @@ async function spawnWorker(src: string): Promise<ModuleWorker> {
       kill: () => w.terminate(),
     };
   }
-  if (!nodeWorkerCtor) {
-    nodeWorkerCtor = import("node:worker_threads").then((wt) => wt.Worker);
-  }
+  nodeWorkerCtor ??= import("node:worker_threads").then((wt) => wt.Worker);
   const w = new (await nodeWorkerCtor)(src, { eval: true });
   // An idle worker should not keep the process up; `keepAlive` re-refs it while a call is
   // in flight.

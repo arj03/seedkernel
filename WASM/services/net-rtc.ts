@@ -165,7 +165,6 @@ class RtcNegotiation implements RawLink {
   }
 
   send(bytes: Uint8Array): void {
-    if (this.dead) throw new Error("rtc: negotiation is closed");
     if (bytes.length === 0) throw new Error("rtc: empty negotiation message");
     const tag = bytes[0];
     const text = dec.decode(bytes.subarray(1));

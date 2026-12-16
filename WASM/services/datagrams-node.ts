@@ -72,7 +72,8 @@ export function nodeRawDatagrams(): RawDatagrams & { closeAll(): void } {
         heard.push(batch);
       });
       let sending = 0, closing = false;
-      const shut = () => { try { s.close(); } catch { /* already closed */ } };
+      // Called once: by close() with nothing in flight, or by the last send it waited for.
+      const shut = () => { s.close(); };
       const sent = () => { if (--sending === 0 && closing) shut(); };
       const to = (bytes: Uint8Array, port: number, host: string) => {
         sending++;

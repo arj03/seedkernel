@@ -29,7 +29,7 @@ export class MessageChannel {
   private onCls: (() => void) | null = null;
   private readonly pending: Uint8Array[] = [];
   private opened = false;
-  protected dead = false;
+  private dead = false;
   /** Closed gracefully: onClose fires once the transport says it is gone. */
   private lingering = false;
   private pendingBytes = 0;
@@ -47,7 +47,6 @@ export class MessageChannel {
    *  send backlog. Used for the host's outbound accounting (socket-seam.ts). */
   buffered(): number { return this.pendingBytes + (this.t.bufferedAmount ?? 0); }
   send(bytes: Uint8Array): void {
-    if (this.dead) throw new Error("socket: link is closed");
     if (this.opened) {
       try {
         this.write(bytes);
@@ -64,36 +63,30 @@ export class MessageChannel {
   /** One physical write. Overridable so a transport with a message-size ceiling
    *  (RtcChannel) can split it while everything above still sees whole writes. */
   protected write(bytes: Uint8Array): void { this.t.send(bytes); }
-  /** Release the pre-open queue, so a channel that dies before opening does not hold its
-   *  backlog until the object is collected. */
-  private dropPending(): void {
-    this.pending.length = 0;
-    this.pendingBytes = 0;
-  }
   onData(cb: (bytes: Uint8Array) => void): void { this.onMsg = cb; }
   onClose(cb: () => void): void { this.onCls = cb; }
   close(graceful = false): void {
     if (this.dead) return;
     this.dead = true;
     this.lingering = graceful;
-    this.dropPending();
+    // The pre-open queue goes now, so a channel that dies before opening does not hold it.
+    this.pending.length = 0;
+    this.pendingBytes = 0;
     // Both real transports drain their queued frames before going away, so a graceful
     // stop needs nothing extra here.
     this.t.close();
   }
-  /** The transport became writable: flush the pre-open buffer. Idempotent, so a transport
-   *  that is writable immediately (a socket that buffers its own writes) can call it from
-   *  its constructor. */
-  protected open(): void {
-    if (this.opened) return;
+  /** The transport became writable: flush the pre-open buffer. A failed write closes the
+   *  channel, which drops the rest. */
+  private open(): void {
     this.opened = true;
     try {
       for (const b of this.pending) this.write(b);
     } catch {
       this.fail();
-      return;
     }
-    this.dropPending();
+    this.pending.length = 0;
+    this.pendingBytes = 0;
   }
   /** The transport failed or closed: mark it dead and notify onClose once. `close()` sets
    *  `dead` first, so a hard local close does not come through here, but a failure on a

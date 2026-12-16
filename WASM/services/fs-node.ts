@@ -19,36 +19,29 @@ function flush(path: string, mode: "r+" | "r"): void {
 const tempBeside = (path: string): string =>
   join(dirname(path), `~${basename(path)}.${randomBytes(6).toString("hex")}`);
 
+/** `fn` on `path` opened for reading, or null when there is no such file; every other
+ *  failure throws. */
+function withFile<T>(path: string, fn: (fd: number) => T): T | null {
+  let fd: number;
+  try { fd = openSync(path, "r"); } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+    throw e;
+  }
+  try { return fn(fd); } finally { closeSync(fd); }
+}
+
 export const nodeRawFiles: SyncRawFiles = {
   mkdir(dir) { mkdirSync(dir, { recursive: true }); },
-  read(path, maxBytes) {
-    let fd: number;
-    try { fd = openSync(path, "r"); } catch (e) {
-      if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return null;
-      throw e;
-    }
-    try {
-      if (fstatSync(fd).size > maxBytes) throw new Error(`fs: ${path} is larger than ${maxBytes} bytes`);
-      const b = readFileSync(fd);
-      // A plain Uint8Array view, so slice() copies (unlike Buffer's) without copying here.
-      return new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
-    } finally {
-      closeSync(fd);
-    }
-  },
-  readRange(path, offset, length) {
-    let fd: number;
-    try { fd = openSync(path, "r"); } catch (e) {
-      if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return null;
-      throw e;
-    }
-    try {
-      const out = new Uint8Array(Math.max(0, Math.min(length, fstatSync(fd).size - offset)));
-      return out.subarray(0, readSync(fd, out, 0, out.length, offset));
-    } finally {
-      closeSync(fd);
-    }
-  },
+  read: (path, maxBytes) => withFile(path, (fd) => {
+    if (fstatSync(fd).size > maxBytes) throw new Error(`fs: ${path} is larger than ${maxBytes} bytes`);
+    const b = readFileSync(fd);
+    // A plain Uint8Array view, so slice() copies (unlike Buffer's) without copying here.
+    return new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+  }),
+  readRange: (path, offset, length) => withFile(path, (fd) => {
+    const out = new Uint8Array(Math.max(0, Math.min(length, fstatSync(fd).size - offset)));
+    return out.subarray(0, readSync(fd, out, 0, out.length, offset));
+  }),
   write(path, bytes, durable = false) {
     const tmp = tempBeside(path);
     try {
