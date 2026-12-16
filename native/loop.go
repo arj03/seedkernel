@@ -63,22 +63,8 @@ func (h *timerHeap) Pop() any {
 func newEventLoop(c *qjs.Context) *eventLoop {
 	el := &eventLoop{c: c, byID: map[int64]*jsTimer{}, tasks: make(chan func(), 256), done: make(chan struct{}), stepTimer: time.NewTimer(0)}
 	el.stepTimer.Stop()
-	el.install()
-	return el
-}
-
-// pumpAll drains the host realm. A guest realm drains its own jobs inside each entry
-// (host/engine-realm.ts). A failed host drain stops the loop (eventLoop.err).
-func (el *eventLoop) pumpAll() {
-	if err := el.c.Pump(); err != nil && el.err == nil {
-		el.err = err
-		el.stopped = true
-	}
-}
-
-func (el *eventLoop) install() {
-	g := el.c.Global()
-	g.SetPropertyStr("setTimeout", el.c.Function(func(qc *qjs.Context, args []qjs.Value) (qjs.Value, error) {
+	g := c.Global()
+	g.SetPropertyStr("setTimeout", c.Function(func(qc *qjs.Context, args []qjs.Value) (qjs.Value, error) {
 		var ms int64
 		if len(args) >= 2 {
 			ms = max(args[1].Int64(), 0)
@@ -90,7 +76,7 @@ func (el *eventLoop) install() {
 		el.byID[id] = tm
 		return qc.NewInt64(id), nil
 	}))
-	g.SetPropertyStr("clearTimeout", el.c.Function(func(qc *qjs.Context, args []qjs.Value) (qjs.Value, error) {
+	g.SetPropertyStr("clearTimeout", c.Function(func(qc *qjs.Context, args []qjs.Value) (qjs.Value, error) {
 		if tm, ok := el.byID[args[0].Int64()]; ok {
 			heap.Remove(&el.timers, tm.index)
 			delete(el.byID, tm.id)
@@ -99,13 +85,23 @@ func (el *eventLoop) install() {
 		return qjs.Value{}, nil
 	}))
 	// __settle(fulfilled, value) settles the await in flight.
-	g.SetPropertyStr("__settle", el.c.Function(func(qc *qjs.Context, args []qjs.Value) (qjs.Value, error) {
+	g.SetPropertyStr("__settle", c.Function(func(qc *qjs.Context, args []qjs.Value) (qjs.Value, error) {
 		if el.onSettle != nil {
 			el.onSettle(args[0].Int32() != 0, args[1])
 		}
 		return qjs.Value{}, nil
 	}))
 	// queueMicrotask and performance.now are the engine's own.
+	return el
+}
+
+// pumpAll drains the host realm. A guest realm drains its own jobs inside each entry
+// (host/engine-realm.ts). A failed host drain stops the loop (eventLoop.err).
+func (el *eventLoop) pumpAll() {
+	if err := el.c.Pump(); err != nil && el.err == nil {
+		el.err = err
+		el.stopped = true
+	}
 }
 
 // post hands a closure to the loop goroutine, or drops it once the loop's boot is torn

@@ -126,7 +126,7 @@ func New(wasm []byte, opts ...Option) (rt *Runtime, err error) {
 			err = fmt.Errorf("qjs.New: %v", r)
 		}
 		if err != nil {
-			if rt != nil && rt.wrt != nil {
+			if rt.wrt != nil {
 				rt.wrt.Close(ctx)
 			}
 			release()
@@ -396,19 +396,6 @@ func (r *Runtime) writeCStr(s string) uint64 {
 	r.mem.Write(uint32(ptr), []byte(s))
 	r.mem.WriteByte(uint32(ptr)+uint32(len(s)), 0)
 	return ptr
-}
-
-// readString copies out a string QJS_ToCString packed and releases it with
-// JS_FreeCString, never free: it points into a retained JSString.
-func (r *Runtime) readString(packed uint64) string {
-	if packed == 0 {
-		return ""
-	}
-	addr, size := uint32(packed>>32), uint32(packed)
-	buf, _ := r.mem.Read(addr, size)
-	s := string(buf)
-	r.call("JS_FreeCString", r.ctxt.handle, uint64(addr))
-	return s
 }
 
 // callGo is the env.callGo import, (ctx i32, this i64, argc i32, argv i32, id i32) → i64:

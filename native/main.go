@@ -85,25 +85,21 @@ func boot() error {
 }
 
 // shutdown releases a previous boot: the network, every realm, and the wazero runtimes.
+// A boot whose realm stood up stood up the rest with it.
 func shutdown() {
+	if qrt == nil {
+		return
+	}
 	// The network first, so its readers stop posting into the realm freed below.
-	if nh != nil {
-		nh.close()
-		nh = nil
-	}
-	if uh != nil {
-		uh.close()
-		uh = nil
-	}
+	nh.close()
+	uh.close()
 	for _, e := range engines {
 		e.close()
 	}
 	engines = map[int64]*engineInstance{}
-	if qrt != nil {
-		close(el.done)
-		qrt.Close()
-		qrt, qc, el = nil, nil, nil
-	}
+	close(el.done)
+	qrt.Close()
+	qrt, qc, el, nh, uh = nil, nil, nil, nil, nil
 }
 
 // exposeBridge installs `bridge`, typed in host/platform.ts.

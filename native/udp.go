@@ -302,17 +302,13 @@ func (u *udpHost) deliver(id int64, s *udpSock) {
 	batch := *held
 	// Released here, whether or not the socket is still there to take it.
 	u.held.Add(-int64(len(batch)))
-	ab := qjs.Value{}
 	if u.get(id) != nil {
-		ab = u.qc.NewArrayBuffer(batch)
+		dispatch(u.qc, "udpHost: dispatcher error", s.deliver, u.qc.NewArrayBuffer(batch))
 	}
 	// The realm has its own copy, so the buffer goes back for any socket to fill again,
 	// without regrowing it.
 	*held = batch[:0]
 	u.batches.Put(held)
-	if !ab.IsZero() {
-		dispatch(u.qc, "udpHost: dispatcher error", s.deliver, ab)
-	}
 }
 
 // close tears the sockets down with their realm.

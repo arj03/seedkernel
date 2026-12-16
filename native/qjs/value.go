@@ -29,11 +29,6 @@ func (c *Context) callV(name string, args ...uint64) Value {
 	return c.value(c.rt.call(name, args...))
 }
 
-// IsZero reports whether v is the zero Value, no value at all.
-func (v Value) IsZero() bool { return v.c == nil }
-
-func (v Value) Raw() uint64 { return v.raw }
-
 // Free releases the JSValue reference, and clears v so a second Free is a no-op.
 func (v *Value) Free() {
 	if v.c == nil || v.raw == 0 {
@@ -148,8 +143,18 @@ func (v Value) GetPropertyStr(name string) Value {
 
 // String renders the value as a string, or "" if the conversion throws; the shim clears
 // the exception so it cannot fail the next call. Int64 and Int32 answer 0 the same way.
+// The copy is released with JS_FreeCString, never free: it points into a retained JSString.
 func (v Value) String() string {
-	return v.c.rt.readString(v.c.rt.call("QJS_ToCString", v.c.handle, v.raw))
+	r := v.c.rt
+	packed := r.call("QJS_ToCString", v.c.handle, v.raw)
+	if packed == 0 {
+		return ""
+	}
+	addr, size := uint32(packed>>32), uint32(packed)
+	buf, _ := r.mem.Read(addr, size)
+	s := string(buf)
+	r.call("JS_FreeCString", v.c.handle, uint64(addr))
+	return s
 }
 
 func (v Value) Int64() int64 {
@@ -207,7 +212,7 @@ func (v Value) Bytes() ([]byte, error) {
 func (v Value) View() ([]byte, error) {
 	addr, size, ok := v.window()
 	if !ok {
-		return nil, notBytes(v.c)
+		return nil, fmt.Errorf("qjs: expected an ArrayBuffer or a TypedArray: %w", v.c.exception())
 	}
 	if size == 0 {
 		return []byte{}, nil
@@ -217,10 +222,6 @@ func (v Value) View() ([]byte, error) {
 		return nil, errors.New("qjs: byte window outside wasm memory")
 	}
 	return buf, nil
-}
-
-func notBytes(c *Context) error {
-	return fmt.Errorf("qjs: expected an ArrayBuffer or a TypedArray: %w", c.exception())
 }
 
 // ── errors ────────────────────────────────────────────────────────────────────
@@ -238,10 +239,6 @@ func (v Value) asError() error {
 		return errors.New(cause)
 	}
 	return errors.New(cause + "\n" + stack.String())
-}
-
-func (c *Context) hasException() bool {
-	return int32(c.rt.call("JS_HasException", c.handle)) != 0
 }
 
 // exception takes the pending exception, clearing it, as a Go error.
@@ -282,7 +279,7 @@ func (c *Context) Invoke(fn, this Value, args ...Value) (Value, error) {
 // normalize converts a pending exception into a Go error. A returned Error value is data,
 // not a failure.
 func (c *Context) normalize(v Value) (Value, error) {
-	if c.hasException() {
+	if int32(c.rt.call("JS_HasException", c.handle)) != 0 {
 		v.Free()
 		return Value{}, c.exception()
 	}
