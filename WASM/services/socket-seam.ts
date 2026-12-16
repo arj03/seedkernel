@@ -18,7 +18,7 @@ export interface RawLink {
   close(graceful?: boolean): void;
   /** Bytes awaiting transmission, drained in send order. This is how
    *  `LinkOutboundOwner` learns what has drained; omit it only when nothing is retained
-   *  past `send`. A throw fails the link. */
+   *  past `send`. A whole number of bytes, and never throws. */
   buffered?(): number;
   /** Unauthenticated key for per-source limits; never a peer identity. */
   readonly remoteAddr?: string;

@@ -1147,12 +1147,8 @@ console.log("\n§12.6 — host socket send queues are bounded");
   ok(nodeCount.closed(),
     "the link owner destroys Node's socket before accepting a write past the count ceiling");
 
-  // An adapter whose `RawLink.buffered` returns 0, or that has none (socket-seam.ts),
-  // states it retains nothing; one whose call throws says nothing at all, and the two must
-  // not be treated alike. Reading "cannot say" as 0 would release this link's charge and
-  // the node's while the platform still holds the bytes; freezing the accounting instead
-  // would choke a healthy link at its cumulative ceiling. The link fails on the write, and
-  // only that teardown releases, since a destroyed socket has dropped what it held.
+  // An adapter with no `RawLink.buffered` (socket-seam.ts) states it retains nothing past
+  // `send`, so each write's charge is released at once.
   let silentClosed = false, silentWrote = 0;
   const silent = ownedChannel({
     stream: true, send: () => { silentWrote++; }, onData: () => {}, onClose: () => {},
@@ -1162,17 +1158,6 @@ console.log("\n§12.6 — host socket send queues are bounded");
   for (let i = 0; i < 4 * MAX_OUTBOUND_QUEUE_SLICES; i++) silent.send(Uint8Array.of(1));
   ok(!silentClosed && silentWrote === 4 * MAX_OUTBOUND_QUEUE_SLICES && silent.buffered() === 0,
     "an adapter that declares no backlog keeps writing, its custody released at each send");
-
-  let brokenClosed = false, brokenWrote = 0;
-  const broken = ownedChannel({
-    stream: true, send: () => { brokenWrote++; }, onData: () => {}, onClose: () => {},
-    close: () => { brokenClosed = true; },
-    buffered: () => { throw new Error("cannot say"); },
-  });
-  for (let i = 0; i < 4 * MAX_OUTBOUND_QUEUE_SLICES; i++) broken.send(Uint8Array.of(1));
-  ok(brokenClosed && brokenWrote === 0,
-    "a buffered() that cannot answer fails the link on its first write rather than writing uncharged");
-  ok(broken.buffered() === 0, "and leaves nothing charged to the link its teardown released");
 }
 
 console.log("\n§12.2 — timers are an ordinary authority, wired per realm");

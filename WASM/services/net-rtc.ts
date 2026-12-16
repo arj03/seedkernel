@@ -182,7 +182,7 @@ class RtcNegotiation implements RawLink {
       if (!c) throw new Error("rtc: malformed candidate");
       this.chain(() => this.pc.addIceCandidate(c), bytes.length);
     } else if (tag === RTC_TAG.RESTART) {
-      try { this.pc.restartIce(); } catch { /* nothing to restart */ }
+      this.pc.restartIce();
     } else {
       throw new Error("rtc: unknown negotiation message");
     }

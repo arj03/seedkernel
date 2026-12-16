@@ -170,23 +170,11 @@ class LinkOutboundOwner {
     private readonly releaseParent: (bytes: number, slices: number) => void,
   ) {}
 
-  /** The adapter's backlog, or null when it cannot answer. No `buffered` means nothing is
-   *  retained past `send`. Null never releases, so a misbehaving adapter fails its next
-   *  send instead of dropping a charge the platform still holds (§12.6). */
-  private report(): number | null {
-    if (!this.channel.buffered) return 0;
-    try {
-      const n = this.channel.buffered();
-      return Number.isSafeInteger(n) && n >= 0 ? n : null;
-    } catch {
-      return null;
-    }
-  }
-
-  /** Release what the platform drained since the last check. Links are ordered, so the
-   *  backlog is a suffix of what was admitted; a partly drained head stays charged. */
-  private settle(now: number | null): void {
-    if (now === null) return;
+  /** Release what the platform drained since the last check: the adapter's backlog, where
+   *  no `buffered` means nothing is retained past `send`. Links are ordered, so the backlog
+   *  is a suffix of what was admitted; a partly drained head stays charged. */
+  private settle(): void {
+    const now = this.channel.buffered?.() ?? 0;
     let n = 0, bytes = 0;
     while (n < this.queued.size && this.charged - bytes - this.queued.at(n) >= now) {
       bytes += this.queued.at(n++);
@@ -201,9 +189,7 @@ class LinkOutboundOwner {
    *  included. An empty write sends nothing and only asks. */
   send(bytes: Uint8Array): number {
     if (this.closed) throw new Error("socket: link is closed");
-    const now = this.report();
-    if (now === null) throw new Error("socket: adapter cannot report its outbound backlog");
-    this.settle(now);
+    this.settle();
     if (bytes.length === 0) return this.charged;
     if (this.queued.size >= MAX_OUTBOUND_QUEUE_SLICES
       || bytes.length > MAX_OUTBOUND_QUEUE_BYTES - this.charged
@@ -214,12 +200,12 @@ class LinkOutboundOwner {
     this.queued.push(bytes.length);
     try { this.channel.send(bytes); }
     catch (err) { this.releaseAll(); throw err; }
-    this.settle(this.report());
+    this.settle();
     return this.charged;
   }
 
   /** Reconcile platform progress before the node-wide parent admits another write. */
-  reconcile(): void { this.settle(this.report()); }
+  reconcile(): void { this.settle(); }
 
   releaseAll(): void {
     if (this.closed) return;
