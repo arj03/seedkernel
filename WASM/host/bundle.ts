@@ -203,6 +203,11 @@ export function hybridAuthorId(sodium: Pick<ManifestVerifier, "sha256">, edPk: U
 /** Control, line-separator, bidi and zero-width characters. */
 const UNSAFE_LABEL = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/;
 
+/** Whether `names` are distinct strings, each matching `re`. */
+function distinctNames(names: unknown[], re: RegExp): boolean {
+  return names.every((n) => typeof n === "string" && re.test(n)) && new Set(names).size === names.length;
+}
+
 /** Shape check on a verified manifest, so an author's mistake is rejected up front
  *  instead of surfacing as a TypeError deep in install. */
 function isValidManifest(o: unknown): o is BundleManifest {
@@ -215,23 +220,10 @@ function isValidManifest(o: unknown): o is BundleManifest {
   if (typeof o.version !== "number" || !Number.isSafeInteger(o.version) || o.version < 0) return false;
   // Uniqueness is per list (§12.10); the same name in both is reachable either way.
   for (const list of [o.protocols, o.services]) {
-    if (list === undefined) continue;
-    if (!Array.isArray(list)) return false;
-    const claimed = new Set<string>();
-    for (const p of list) {
-      if (typeof p !== "string" || !CLAIM_RE.test(p)) return false;
-      if (claimed.has(p)) return false;
-      claimed.add(p);
-    }
+    if (list !== undefined && !(Array.isArray(list) && distinctNames(list, CLAIM_RE))) return false;
   }
   if (!Array.isArray(o.modules) || o.modules.length > DEFAULT_MAX_BUNDLE_MODULES) return false;
-  const seen = new Set<string>();
-  for (const mod of o.modules) {
-    if (typeof mod !== "object" || mod === null) return false;
-    if (typeof mod.name !== "string" || !NAME_RE.test(mod.name)) return false;
-    if (seen.has(mod.name)) return false;
-    seen.add(mod.name);
-  }
+  if (!o.modules.every(isRecord) || !distinctNames(o.modules.map((m) => m.name), NAME_RE)) return false;
   // An omitted `guest` is refused by name in verifyBundle.
   const g = o.guest;
   if (!isRecord(g)) return false;
@@ -351,6 +343,20 @@ export function freshnessPathFor(dir: string): string {
   return dir.replace(/[/\\]+$/, "") + ".freshness.json";
 }
 
+/** A freshness store that cannot be read. Deleting it is the way out, at a cost the operator
+ *  must hear: the store is also where revocations live. */
+function corrupt(what: string): Error {
+  return new Error(`freshness store: corrupt file: ${what}. Deleting it starts from no marks, ` +
+    "which also forgets every revoked author and lets each app's next install be an older version");
+}
+
+/** An author id from the freshness store, lowercased so a hand-edited uppercase one still
+ *  matches. */
+function authorHex(a: unknown, what: string): string {
+  if (typeof a !== "string" || !isHex64(a)) throw corrupt(`${what} is not a 32-byte author id in hex (got ${JSON.stringify(a)})`);
+  return a.toLowerCase();
+}
+
 /** The freshness store's logic and `{ marks, owners, revoked }` serialization (§12.4). A
  *  target supplies `persist`; without one it is in-memory. */
 export class FreshnessMarks {
@@ -362,66 +368,40 @@ export class FreshnessMarks {
   /** Seed from `{ marks, owners, revoked }`; absent input means first boot. `persist` must
    *  be atomic and throw if the write failed, since a lost store silently un-revokes. */
   constructor(json?: string | null, private readonly persist: (json: string) => void = () => {}) {
-    if (json !== undefined && json !== null) {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(json);
-      } catch (e) {
-        throw new Error(`freshness store: corrupt file — malformed JSON: ${errMessage(e)}. ` +
-          "Delete it to start from no marks.", { cause: e });
-      }
-      if (!isRecord(parsed)) {
-        throw new Error("freshness store: corrupt file — root must be an object with marks and revoked fields");
-      }
-      if (parsed.marks === undefined || parsed.revoked === undefined) {
-        throw new Error('freshness store: corrupt file — expected both "marks" and "revoked" fields. ' +
-          "Delete it to start from no marks.");
-      }
-      const marks = parsed.marks;
-      if (!isRecord(marks)) {
-        throw new Error('freshness store: corrupt file — "marks" must be an object of {"<author hex>:<app>": version} pairs');
-      }
-      for (const [k, v] of Object.entries(marks)) {
-        // The app suffix is arbitrary text; validate the author prefix and a non-empty rest.
-        if (!isHex64(k.slice(0, 64)) || k[64] !== ":" || k.length === 65) {
-          throw new Error(`freshness store: corrupt file — mark key ${JSON.stringify(k)} is not "<author hex>:<app>"`);
-        }
-        if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0) {
-          throw new Error(`freshness store: corrupt file — mark "${k}" is not a non-negative safe-integer version (got ${JSON.stringify(v)})`);
-        }
-        // Lowercased, or a hand-edited uppercase mark would guard nothing.
-        this.marks.set(k.slice(0, 64).toLowerCase() + k.slice(64), v);
-      }
-      // A store written before owners were kept has none: each label is owned from the
-      // next install under it.
-      const owners = parsed.owners ?? {};
-      if (!isRecord(owners)) {
-        throw new Error('freshness store: corrupt file — "owners" must be an object of {"<app>": "<author hex>"} pairs');
-      }
-      for (const [app, a] of Object.entries(owners)) {
-        if (typeof a !== "string" || !isHex64(a)) {
-          throw new Error(`freshness store: corrupt file — the owner of ${JSON.stringify(app)} is not a 32-byte author id in hex (got ${JSON.stringify(a)})`);
-        }
-        this.owners.set(app, a.toLowerCase());
-      }
-      const revoked = parsed.revoked;
-      if (!Array.isArray(revoked)) {
-        throw new Error('freshness store: corrupt file — "revoked" must be an array of hex author ids');
-      }
-      for (const a of revoked) {
-        if (typeof a !== "string" || !isHex64(a)) {
-          throw new Error(`freshness store: corrupt file — a revoked entry is not a 32-byte author id in hex (got ${JSON.stringify(a)})`);
-        }
-        this.revoked.add(a.toLowerCase());
-      }
+    if (json === undefined || json === null) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(json);
+    } catch (e) {
+      throw corrupt(`malformed JSON: ${errMessage(e)}`);
     }
+    if (!isRecord(parsed)) throw corrupt("the root is not an object");
+    const { marks, revoked } = parsed;
+    // A store written before owners were kept has none: each label is owned from the
+    // next install under it.
+    const owners = parsed.owners ?? {};
+    if (!isRecord(marks)) throw corrupt('"marks" is not an object of {"<author hex>:<app>": version} pairs');
+    if (!isRecord(owners)) throw corrupt('"owners" is not an object of {"<app>": "<author hex>"} pairs');
+    if (!Array.isArray(revoked)) throw corrupt('"revoked" is not an array of author ids in hex');
+    for (const [k, v] of Object.entries(marks)) {
+      // The app suffix is arbitrary text; check the author prefix and a non-empty rest.
+      if (k[64] !== ":" || k.length === 65) throw corrupt(`mark key ${JSON.stringify(k)} is not "<author hex>:<app>"`);
+      if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0) {
+        throw corrupt(`mark ${JSON.stringify(k)} is not a non-negative safe-integer version (got ${JSON.stringify(v)})`);
+      }
+      this.marks.set(authorHex(k.slice(0, 64), `the author of mark ${JSON.stringify(k)}`) + k.slice(64), v);
+    }
+    for (const [app, a] of Object.entries(owners)) this.owners.set(app, authorHex(a, `the owner of ${JSON.stringify(app)}`));
+    for (const a of revoked) this.revoked.add(authorHex(a, "a revoked entry"));
   }
-  /** Serialize the marks and revoked keys for `persist`. */
+  /** Serialize the marks, owners and revoked keys for `persist`. */
   serialize(): string {
-    const marks: Record<string, number> = {};
-    for (const [k, v] of this.marks) marks[k] = v;
-    // fromEntries defines each label as an own property, so `__proto__` stays data.
-    return JSON.stringify({ marks, owners: Object.fromEntries(this.owners), revoked: [...this.revoked] });
+    // fromEntries defines each key as an own property, so `__proto__` stays data.
+    return JSON.stringify({
+      marks: Object.fromEntries(this.marks),
+      owners: Object.fromEntries(this.owners),
+      revoked: [...this.revoked],
+    });
   }
   /** `"<author hex>:<app>"`: each author has its own mark per label. */
   private key(author: Uint8Array, app: string): string { return toHex(author) + ":" + app; }

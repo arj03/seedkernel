@@ -1078,7 +1078,7 @@ async function testPreRevocationStoreIsRefused() {
 
   let msg = "";
   try { new FreshnessMarks(JSON.stringify({ [key]: 7 })); } catch (e) { msg = e.message; }
-  assert(msg.includes('expected both "marks" and "revoked" fields'),
+  assert(msg.includes('"marks" is not an object'),
     `the old bare-map format is refused for the fields it lacks (got: ${msg})`);
 
   // The current format round-trips, marks and revocations both.
@@ -1096,8 +1096,8 @@ async function testPreRevocationStoreIsRefused() {
     try { new FreshnessMarks(json); } catch (e) { threw = true; msg = String(e.message); }
     assert(threw, `an existing malformed or partial store fails closed (${json})`);
     if (json === "" || json === "{}") {
-      assert(msg.includes("delete it to start from no marks") || msg.includes("Delete it to start from no marks"),
-        `a ${json === "" ? "zero-byte" : "fieldless"} store explains operator recovery`);
+      assert(msg.includes("Deleting it starts from no marks") && msg.includes("forgets every revoked author"),
+        `a ${json === "" ? "zero-byte" : "fieldless"} store explains operator recovery and its cost`);
     }
   }
   console.log("  OK\n");
