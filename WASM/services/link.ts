@@ -188,7 +188,6 @@ class LinkOutboundOwner {
   /** Admit one write, and answer what the link still holds for the wire, this write
    *  included. An empty write sends nothing and only asks. */
   send(bytes: Uint8Array): number {
-    if (this.closed) throw new Error("socket: link is closed");
     this.settle();
     if (bytes.length === 0) return this.charged;
     if (this.queued.size >= MAX_OUTBOUND_QUEUE_SLICES
@@ -215,6 +214,19 @@ class LinkOutboundOwner {
     this.charged = 0;
   }
 }
+
+/** One occupant's datagram sockets. A socket's reads wait in `reads`, at most
+ *  MAX_UDP_HELD_BYTES together (`held`), for the one `datagrams` event in the realm at a
+ *  time (`busy`). A bind or event that finishes after its occupant has gone finds another
+ *  session in place and touches nothing. */
+interface UdpSession {
+  sockets: Set<number>;
+  reads: Fifo<{ args: OpArgs; bytes: number }>;
+  held: number;
+  busy: boolean;
+}
+
+const newUdpSession = (): UdpSession => ({ sockets: new Set(), reads: new Fifo(), held: 0, busy: false });
 
 /** The host side of the node's network: sockets and listeners. No app reaches it.
  *
@@ -244,15 +256,10 @@ export class TransportHost {
   private readonly starved = new Fifo<() => void>();
   private outboundSlices = 0;
   private outboundBytes = 0;
-  // The occupant's datagram sockets. A socket's reads wait here, at most MAX_UDP_HELD_BYTES
-  // together, for the one `datagrams` event in the realm at a time.
-  private readonly sockets = new Set<number>();
+  /** The occupant's datagram sockets and their reads, replaced whole when it goes (`reset`). */
+  private udp = newUdpSession();
+  /** Binds in flight, which count toward MAX_UDP_SOCKETS. */
   private binding = 0;
-  /** Counts occupants, so what finishes for one that has gone touches nothing. */
-  private socketGen = 0;
-  private readonly reads = new Fifo<{ args: OpArgs; bytes: number }>();
-  private heldDatagramBytes = 0;
-  private readsBusy = false;
   private readsDue = false;
   /** The ports the `udp` listeners took for the current occupant, in `listen` order. */
   private udpListening: Promise<number[]> = Promise.resolve([]);
@@ -344,12 +351,8 @@ export class TransportHost {
     for (const [linkId, link] of [...this.links]) this.dropLink(linkId, link);
     this.starved.clear();
     // Sockets are the occupant's paths, session state as its links are.
-    this.socketGen++;
-    for (const id of this.sockets) this.opts.datagrams?.close(id);
-    this.sockets.clear();
-    this.reads.clear();
-    this.heldDatagramBytes = 0;
-    this.readsBusy = false;
+    for (const id of this.udp.sockets) this.opts.datagrams?.close(id);
+    this.udp = newUdpSession();
   }
 
   /** Every hard close the driver makes; only the occupant's `link/close` may be graceful. */
@@ -442,14 +445,14 @@ export class TransportHost {
         for (let at = 0; at < batch.length;) {
           const end = groupEnd(batch, at);
           if (end > batch.length) throw new Error("link/udpSend: a socket's group runs past the batch");
-          if (this.sockets.has(readU32BE(batch, at))) kept?.push(batch.subarray(at, end));
+          if (this.udp.sockets.has(readU32BE(batch, at))) kept?.push(batch.subarray(at, end));
           else kept ??= [batch.subarray(0, at)];
           at = end;
         }
         raw.send(kept ? concatBytes(kept) : batch);
       },
       udpClose: (id) => {
-        if (this.sockets.delete(id)) this.opts.datagrams?.close(id);
+        if (this.udp.sockets.delete(id)) this.opts.datagrams?.close(id);
       },
     };
   }
@@ -462,17 +465,17 @@ export class TransportHost {
    *  the cap is reached or the bind failed. */
   private async bind(port: number): Promise<DatagramSocket> {
     const raw = this.opts.datagrams;
-    if (!raw || this.sockets.size + this.binding >= MAX_UDP_SOCKETS) return NO_SOCKET;
-    const gen = this.socketGen;
+    const udp = this.udp;
+    if (!raw || udp.sockets.size + this.binding >= MAX_UDP_SOCKETS) return NO_SOCKET;
     this.binding++;
     try {
       let id = 0;
       const b = await raw.bind((batch) => {
         if (id !== 0) this.heard(id, u8(batch));
       }, UDP_SOCKET_BUFFER_BYTES, MAX_UDP_HELD_BYTES, port);
-      if (gen !== this.socketGen) { raw.close(b.id); return NO_SOCKET; }
+      if (udp !== this.udp) { raw.close(b.id); return NO_SOCKET; }
       id = b.id;
-      this.sockets.add(id);
+      udp.sockets.add(id);
       return { id, port: b.port, addresses: raw.addresses() };
     } catch {
       return NO_SOCKET;
@@ -486,14 +489,15 @@ export class TransportHost {
    *  reader, while the loop was busy) is cut between datagrams, so no event is past
    *  MAX_LINK_READ_BYTES: the occupant reads one whole (quic.js). */
   private heard(id: number, batch: Uint8Array): void {
-    if (!this.sockets.has(id) || batch.length > MAX_UDP_HELD_BYTES - this.heldDatagramBytes) return;
-    this.heldDatagramBytes += batch.length;
+    const udp = this.udp;
+    if (!udp.sockets.has(id) || batch.length > MAX_UDP_HELD_BYTES - udp.held) return;
+    udp.held += batch.length;
     for (let at = 0; at < batch.length;) {
       const end = readsWithin(batch, at, MAX_LINK_READ_BYTES);
-      let last = this.reads.size > 0 ? this.reads.at(this.reads.size - 1) : undefined;
+      let last = udp.reads.size > 0 ? udp.reads.at(udp.reads.size - 1) : undefined;
       if (!last || last.bytes + end - at > MAX_LINK_READ_BYTES) {
         last = { args: ev("datagrams"), bytes: 0 };
-        this.reads.push(last);
+        udp.reads.push(last);
       }
       last.args.u32(id).blob(batch.subarray(at, end));
       last.bytes += end - at;
@@ -504,23 +508,23 @@ export class TransportHost {
 
   /** The next event, once the last has been read, on a later turn. */
   private pumpReads(): void {
-    if (this.readsBusy || this.readsDue || this.reads.size === 0) return;
+    if (this.udp.busy || this.readsDue || this.udp.reads.size === 0) return;
     this.readsDue = true;
     // On a later microtask, so the reads that arrive in one platform callback go together.
     queueMicrotask(() => {
       this.readsDue = false;
-      const next = this.reads.shift();
-      if (!next || this.readsBusy) return;
-      const gen = this.socketGen;
+      const udp = this.udp;
+      const next = udp.reads.shift();
+      if (!next || udp.busy) return;
+      // On a session since replaced this only updates what nothing reads any more.
       const done = () => {
-        if (gen !== this.socketGen) return;
-        this.readsBusy = false;
-        this.heldDatagramBytes -= next.bytes;
+        udp.busy = false;
+        udp.held -= next.bytes;
         this.pumpReads();
       };
       const r = this.toTransport(next.args);
       if (!r) { done(); return; }
-      this.readsBusy = true;
+      udp.busy = true;
       void r.then(done, (err: unknown) => { this.reportOpError("datagrams", err); done(); });
     });
   }
