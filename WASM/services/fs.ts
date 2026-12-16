@@ -37,12 +37,6 @@ export interface Fs {
   stat(): FsStat;
 }
 
-/** A store whose reads answer in the call too, as memory and disk do. */
-export interface SyncFs extends Fs {
-  get(key: string): Uint8Array | null;
-  read(key: string, offset: number, length: number): Uint8Array | null;
-}
-
 // The key charset is consensus (§12.2), applied once in shared code.
 
 /** The key charset. Also the scope charset. */
