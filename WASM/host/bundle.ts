@@ -2,7 +2,7 @@
 import { concatBytes, toHex, fromHex, isHex64, isRecord, enc, dec, errMessage, readU32BE, u8, type Bytes, type JsonValue, type JsonObject } from "./util.js";
 import { DOMAIN_MANIFEST, DOMAIN_MANIFEST_AUTHOR, SUITE_MANIFEST_HYBRID_PQ, HOST_SERVICES, isService, isHostNamespace } from "./domains.js";
 import type { Keypair } from "./subkeys.js";
-import { checkModuleLimits, moduleFootprintBytes, DEFAULT_MAX_BUNDLE_MODULES, DEFAULT_MAX_MODULE_MEMORY_BYTES } from "./wasm-limits.js";
+import { moduleFootprintBytes, DEFAULT_MAX_BUNDLE_MODULES, DEFAULT_MAX_MODULE_MEMORY_BYTES } from "./wasm-limits.js";
 export type { JsonValue, JsonObject };
 
 export interface BundleModule {
@@ -513,12 +513,12 @@ export async function moduleSet<M>(mods: { name: string; wasm: Uint8Array }[],
 
 /** Build a verified bundle's private modules, all or none (§3.1). Admission already ran. */
 export async function loadBundleModules(host: PureModuleLoader, v: VerifiedBundle): Promise<PureModules> {
-  // The §4.3 bound, per module and in total, read from the bytes before anything is
+  // The §4.3 bound on all modules together, read from the bytes before anything is
   // instantiated. The same on every target, and applied only here.
   const maxBytes = DEFAULT_MAX_MODULE_MEMORY_BYTES;
   let bundleBytes = 0;
   for (const { wasm } of v.modules) {
-    bundleBytes += moduleFootprintBytes(checkModuleLimits(wasm, maxBytes));
+    bundleBytes += moduleFootprintBytes(wasm);
     if (bundleBytes > maxBytes) {
       throw new Error(`bundle: modules declare ${bundleBytes} aggregate bytes of memory and tables, above the host budget of ${maxBytes}`);
     }

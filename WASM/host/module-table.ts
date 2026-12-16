@@ -4,7 +4,6 @@
 import {
   DEFAULT_GUEST_DEADLINE_MS,
   DEFAULT_SCRATCH_SIZE,
-  readModuleLimits,
 } from "./wasm-limits.js";
 import { MODULE_FAILED, moduleSet, type ModuleResult, type PureModuleLoader, type PureModules } from "./bundle.js";
 import { hostCryptoImports, moduleShims, scratchModule } from "./pure-module.js";
@@ -20,11 +19,6 @@ export interface ModuleTableOptions {
    *  and respawned and the call answers empty. `Infinity` disables it. */
   deadlineMs?: number;
 }
-
-/** Whether module workers serve the `host_crypto` imports (pure-module.ts
- *  `hostCryptoImports`): by node:crypto, which only Node has. A page refuses a module that
- *  imports them at install. */
-const HOST_CRYPTO = typeof process === "object" && typeof process.versions?.node === "string";
 
 /** What the table holds per module name. The instance lives in the worker; the host holds
  *  the verified bytes (to respawn after a kill), the live worker, and the state that runs
@@ -185,13 +179,9 @@ export class ModuleTable implements PureModuleLoader {
 
   /** Build one slot's modules, all or none (§3.1), their workers loading side by side, so a
    *  refused bundle leaves no orphaned workers. Names and bytes were checked at install
-   *  (bundle.ts); a module needing crypto this table does not serve is refused before any
-   *  worker starts. */
+   *  (bundle.ts); on a page, whose workers do not serve `host_crypto`, a module importing
+   *  it fails to instantiate. */
   async build(mods: { name: string; wasm: Uint8Array }[]): Promise<PureModules> {
-    for (const { name, wasm } of mods) {
-      const needs = HOST_CRYPTO ? null : readModuleLimits(wasm).hostCrypto;
-      if (needs !== null) throw new Error(`'${name}' imports ${needs}, which this platform does not provide`);
-    }
     return moduleSet(mods, (wasm) => this.spawn(wasm),
       (ref, payload, deadlineMs) => this.callModule(ref, payload, deadlineMs),
       (ref) => this.teardown(ref));

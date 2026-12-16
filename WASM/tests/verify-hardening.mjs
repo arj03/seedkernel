@@ -21,7 +21,7 @@ const { loadCrypto } = await imp("build/host/crypto-node.js");
 const sodium = await loadCrypto();
 
 const { ModuleTable } = await imp("build/host/module-table.js");
-const { readModuleLimits, checkModuleLimits, DEFAULT_MAX_OUTSTANDING_HOST_CALLS,
+const { moduleFootprintBytes, DEFAULT_MAX_OUTSTANDING_HOST_CALLS,
   DEFAULT_MAX_OUTSTANDING_HOST_CALL_BYTES, DEFAULT_MAX_BUNDLE_MODULES,
   DEFAULT_MAX_APP_SLOTS, DEFAULT_GUEST_DEADLINE_MS,
   SELF_INITIATED_CLOCK_DIVISOR,
@@ -92,39 +92,34 @@ const memModule = (initialPages, maxPages) => rawModule(memSection(initialPages,
 
 console.log("\n§4.3 — declared memory and tables are bounded before instantiation");
 {
-  const a = readModuleLimits(withMax);
-  const b = readModuleLimits(noMax);
-  ok(a.memory.maxPages === 256, `built module declares a 256-page maximum (got ${a.memory.maxPages})`);
-  ok(b.memory.maxPages === null, "the no-maximum build declares none");
-  ok(checkModuleLimits(withMax, 64 * 1024 * 1024).memory !== null, "a bounded module passes the budget");
-  throws(() => checkModuleLimits(noMax, 64 * 1024 * 1024), "a module with no declared maximum is refused");
-  throws(() => checkModuleLimits(withMax, 1024 * 1024), "a module above the host budget is refused");
-  throws(() => checkModuleLimits(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]), 1 << 20), "a non-wasm blob is refused");
+  const page = 65536;
+  ok(moduleFootprintBytes(withMax) === 256 * page,
+    `built module declares a 256-page maximum (got ${moduleFootprintBytes(withMax) / page})`);
+  throws(() => moduleFootprintBytes(noMax), "a module with no declared maximum is refused");
+  throws(() => moduleFootprintBytes(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])), "a non-wasm blob is refused");
+  throws(() => moduleFootprintBytes(memModule(1, 1).subarray(0, 12)), "a truncated module is refused");
 
   // A table is the other allocation a declaration alone causes: the engine reserves every
   // element at instantiation (~28 bytes each on V8), so it counts against the same budget.
-  ok(a.maxTableElements === 0, "the built module declares no table");
-  ok(checkModuleLimits(rawModule(memSection(1, 1), tableSection(16, 16)), 64 * 1024 * 1024).maxTableElements === 16,
-    "a module with a small bounded table passes the budget");
-  throws(() => checkModuleLimits(rawModule(memSection(1, 1), tableSection(1, null)), 64 * 1024 * 1024),
+  ok(moduleFootprintBytes(rawModule(memSection(1, 1), tableSection(16, 16))) === page + 16 * 32,
+    "a bounded table is charged per element beside the memory");
+  throws(() => moduleFootprintBytes(rawModule(memSection(1, 1), tableSection(1, null))),
     "a table with no declared maximum is refused, as an unbounded memory is");
-  throws(() => checkModuleLimits(rawModule(memSection(1, 1), tableSection(10_000_000, 10_000_000)), 64 * 1024 * 1024),
-    "a table above the host budget is refused though the module's memory fits");
-  throws(() => checkModuleLimits(rawModule(tableSection(10_000_000, 10_000_000)), 64 * 1024 * 1024),
+  ok(moduleFootprintBytes(rawModule(tableSection(16, 16))) === 16 * 32,
     "a module declaring no memory is still charged for its tables");
-  throws(() => checkModuleLimits(importedTableModule(), 64 * 1024 * 1024),
+  throws(() => moduleFootprintBytes(importedTableModule()),
     "an imported table is refused like an imported memory (§4.2)");
   // A module imports the runtime shims and nothing else (§4.2), refused here rather than at
   // instantiation, where a target that resolved more (native answered WASI) would accept
   // what another refuses.
   for (const shim of ["abort", "seed", "trace"]) {
-    ok(checkModuleLimits(funcImportModule("env", shim), 64 * 1024 * 1024).memory !== null, `the env.${shim} shim is a module's to import`);
+    ok(moduleFootprintBytes(funcImportModule("env", shim)) === page, `the env.${shim} shim is a module's to import`);
   }
-  throws(() => checkModuleLimits(funcImportModule("wasi_snapshot_preview1", "clock_time_get"), 64 * 1024 * 1024),
+  throws(() => moduleFootprintBytes(funcImportModule("wasi_snapshot_preview1", "clock_time_get")),
     "a WASI import is refused, so no target hands a module a clock");
-  throws(() => checkModuleLimits(funcImportModule("env", "now"), 64 * 1024 * 1024),
+  throws(() => moduleFootprintBytes(funcImportModule("env", "now")),
     "a function import outside the shims is refused");
-  throws(() => checkModuleLimits(globalImportModule(), 64 * 1024 * 1024),
+  throws(() => moduleFootprintBytes(globalImportModule()),
     "a global import is refused like a memory or table import");
 
   // The ceiling is applied once, on the shared load path (bundle.ts `loadBundleModules`),
@@ -140,6 +135,8 @@ console.log("\n§4.3 — declared memory and tables are bounded before instantia
   // 128 MiB declared against a 64 MiB ceiling.
   await rejects(loadBundleModules(stub(), bundleOf(memModule(1, 2048))),
     "a module above the shared ceiling is refused whatever the loader would have built");
+  await rejects(loadBundleModules(stub(), bundleOf(rawModule(memSection(1, 1), tableSection(1, 10_000_000)))),
+    "a table above the shared ceiling is refused though the module's memory fits");
   await rejects(loadBundleModules(stub(), {
     modules: [
       { mod: { name: "a" }, wasm: memModule(1, 600) },

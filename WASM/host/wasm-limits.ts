@@ -40,56 +40,38 @@ export const DEFAULT_MAX_APP_SLOTS = 8;
  *  state. Work started by peers or the host is not paced. */
 export const SELF_INITIATED_CLOCK_DIVISOR = 2 * DEFAULT_MAX_APP_SLOTS;
 
-/** Ceiling on a module's declared memory plus tables, checked at admission (§4.3). */
+/** Ceiling on the declared memory plus tables of one bundle's modules together, checked
+ *  at admission (§4.3). */
 export const DEFAULT_MAX_MODULE_MEMORY_BYTES = 64 * 1024 * 1024; // 64 MiB
 
 /** Modules per bundle, so zero-memory modules cannot make admission an unbounded walk. */
 export const DEFAULT_MAX_BUNDLE_MODULES = 256;
 
-export interface MemoryLimits {
-  /** Initial size in pages, allocated eagerly at instantiation. */
-  initialPages: number;
-  /** Declared maximum in pages, or null (unbounded, refused by `checkModuleLimits`). */
-  maxPages: number | null;
-}
-
-/** What a module makes the host allocate by declaring it (linear memory and table
- *  elements), charged to one budget (§4.3). */
-export interface ModuleLimits {
-  /** The module's own linear memory, or null (then refused by module-table's `memory`
-   *  export check). */
-  memory: MemoryLimits | null;
-  /** Elements over all tables at initial size, reserved at instantiation. */
-  initialTableElements: number;
-  /** The same at declared maxima, or null when any table declares none (refused). */
-  maxTableElements: number | null;
-  /** The first `host_crypto` import, or null: whether the module needs the platform's crypto. */
-  hostCrypto: string | null;
-}
-
 interface Cursor { readonly b: Uint8Array; i: number; }
+
+/** One byte, or a refusal at the end of the bytes. Every read goes through here, so a
+ *  truncated module is refused wherever it ends. */
+function readByte(c: Cursor): number {
+  if (c.i >= c.b.length) throw new Error("wasm: truncated module");
+  return c.b[c.i++];
+}
 
 /** LEB128 u32. Accumulated by multiplication because `<<` is 32-bit signed in JS and
  *  would turn a valid 5-byte length negative. */
 function readVarU32(c: Cursor): number {
   let result = 0;
-  let shift = 0;
-  for (let n = 0; n < 5; n++) {
-    if (c.i >= c.b.length) throw new Error("wasm: truncated LEB128");
-    const byte = c.b[c.i++];
+  for (let shift = 0; shift < 35; shift += 7) {
+    const byte = readByte(c);
     result += (byte & 0x7f) * 2 ** shift;
     if ((byte & 0x80) === 0) return result;
-    shift += 7;
   }
   throw new Error("wasm: LEB128 too long for a u32");
 }
 
 function readName(c: Cursor): string {
   const len = readVarU32(c);
-  if (len > c.b.length - c.i) throw new Error("wasm: truncated name");
-  const name = String.fromCharCode(...c.b.subarray(c.i, c.i + len));
-  c.i += len;
-  return name;
+  if (len > c.b.length - c.i) throw new Error("wasm: truncated module");
+  return String.fromCharCode(...c.b.subarray(c.i, c.i += len));
 }
 
 /** The only imports a module may make, all functions: the inert runtime shims
@@ -99,113 +81,61 @@ function readName(c: Cursor): string {
 const MODULE_IMPORTS = new Set(["env.abort", "env.seed", "env.trace",
   "host_crypto.seal", "host_crypto.open", "host_crypto.block", "host_crypto.sha256"]);
 
-/** A `limits` record: flags, initial, then maximum if declared. Shared (0x02) and 64-bit
- *  (0x04+) are outside the §4 contract and refused by name. */
-function readLimits(c: Cursor, what: "memory" | "table"): { initial: number; max: number | null } {
-  if (c.i >= c.b.length) throw new Error(`wasm: truncated ${what} limits`);
-  const flags = c.b[c.i++];
-  if (flags & 0x02) throw new Error(`wasm: module declares a shared ${what} — refused (§4.3: a module's memory is private to it)`);
-  if (flags & ~0x01) throw new Error(`wasm: unsupported ${what} limits flags 0x${flags.toString(16)}`);
-  const initial = readVarU32(c);
-  const max = (flags & 0x01) ? readVarU32(c) : null;
-  return { initial, max };
-}
-
-/** A table type: reftype, then `limits`. Only funcref and externref are accepted, since
- *  a misread table would go uncharged. */
-function readTableType(c: Cursor): { initial: number; max: number | null } {
-  if (c.i >= c.b.length) throw new Error("wasm: truncated table type");
-  const reftype = c.b[c.i++];
-  if (reftype !== 0x70 && reftype !== 0x6f) {
-    throw new Error(`wasm: unsupported table element type 0x${reftype.toString(16)}`);
+/** A `limits` record's declared maximum. Only the has-maximum flag is accepted: shared
+ *  (0x02) and 64-bit (0x04+) are outside the §4 contract, and an undeclared maximum cannot
+ *  be imposed after instantiation. The initial size needs no check, since validation holds
+ *  it to the maximum. */
+function readMax(c: Cursor, what: "memory" | "table"): number {
+  const flags = readByte(c);
+  if (flags !== 0x01) {
+    throw new Error(flags === 0x00
+      ? `wasm: module declares a ${what} with no maximum — refused, since an embedder cannot bound its growth after instantiation (for memory, build with AssemblyScript's --maximumMemory)`
+      : `wasm: unsupported ${what} limits flags 0x${flags.toString(16)} — refused (§4.3: a module's memory is private and 32-bit)`);
   }
-  return readLimits(c, "table");
+  readVarU32(c);                                              // initial
+  return readVarU32(c);
 }
 
-/** Read what a module declares it may allocate: its own linear memory (null when it
- *  declares none) and its tables. Throws when the module imports anything but the runtime
- *  shims, declares more than one memory, or cannot be walked. */
-export function readModuleLimits(wasm: Uint8Array): ModuleLimits {
-  if (wasm.length < 8) throw new Error("wasm: too short to be a module");
+/** Host bytes a module can make the host allocate by declaring them (§4.3): its linear
+ *  memory and tables, at their declared maxima. Read off the bytes before instantiation.
+ *  Throws when the module imports anything but `MODULE_IMPORTS`, declares more than one
+ *  memory or any unbounded one, or cannot be walked. */
+export function moduleFootprintBytes(wasm: Uint8Array): number {
   if (!(wasm[0] === 0x00 && wasm[1] === 0x61 && wasm[2] === 0x73 && wasm[3] === 0x6d)) {
     throw new Error("wasm: bad magic (not a WebAssembly module)");
   }
   const c: Cursor = { b: wasm, i: 8 };
-  let memory: MemoryLimits | null = null;
-  let initialTableElements = 0;
-  let maxTableElements: number | null = 0;
-  let hostCrypto: string | null = null;
+  let bytes = 0;
   while (c.i < wasm.length) {
-    const id = wasm[c.i++];
+    const id = readByte(c);
     const size = readVarU32(c);
     const end = c.i + size;
-    if (end > wasm.length) throw new Error("wasm: truncated section");
     if (id === 2) {
       // Imports: the runtime shims and the platform's crypto, nothing else (§4.2).
-      const count = readVarU32(c);
-      for (let k = 0; k < count; k++) {
+      for (let k = readVarU32(c); k > 0; k--) {
         const name = readName(c) + "." + readName(c);
-        if (c.i >= c.b.length) throw new Error("wasm: truncated import");
-        if (wasm[c.i++] !== 0x00 || !MODULE_IMPORTS.has(name)) {
+        if (readByte(c) !== 0x00 || !MODULE_IMPORTS.has(name)) {
           throw new Error(`wasm: module imports ${JSON.stringify(name)} — refused (§4.2: a module imports only ${[...MODULE_IMPORTS].join(", ")})`);
         }
         readVarU32(c);                                        // func: typeidx
-        if (hostCrypto === null && name.startsWith("host_crypto.")) hostCrypto = name;
       }
     } else if (id === 4) {
-      // Tables: ordinary compiler output, so charged like pages rather than refused.
-      const count = readVarU32(c);
-      for (let k = 0; k < count; k++) {
-        const t = readTableType(c);
-        initialTableElements += t.initial;
-        maxTableElements = (maxTableElements === null || t.max === null) ? null : maxTableElements + t.max;
+      // Tables: ordinary compiler output, so charged like pages rather than refused. Only
+      // funcref and externref are accepted, since a misread table would go uncharged.
+      for (let k = readVarU32(c); k > 0; k--) {
+        const reftype = readByte(c);
+        if (reftype !== 0x70 && reftype !== 0x6f) {
+          throw new Error(`wasm: unsupported table element type 0x${reftype.toString(16)}`);
+        }
+        bytes += readMax(c, "table") * WASM_TABLE_ELEMENT_BYTES;
       }
-      if (c.i > end) throw new Error("wasm: truncated table section");
     } else if (id === 5) {
       const count = readVarU32(c);
       if (count !== 1) throw new Error(`wasm: ${count} memories declared — a module declares exactly one (§4.1)`);
-      const m = readLimits(c, "memory");
-      memory = { initialPages: m.initial, maxPages: m.max };
+      bytes += readMax(c, "memory") * WASM_PAGE_BYTES;
     }
     // Skip to the section end, so an appended field cannot desynchronise the walk.
     c.i = end;
   }
-  return { memory, initialTableElements, maxTableElements, hostCrypto };
-}
-
-/** Host bytes a module's declared maxima amount to. Reached only through
- *  `checkModuleLimits`, which refuses an undeclared maximum before anything sums one. */
-export function moduleFootprintBytes(limits: ModuleLimits): number {
-  return (limits.memory?.maxPages ?? 0) * WASM_PAGE_BYTES
-    + (limits.maxTableElements ?? 0) * WASM_TABLE_ELEMENT_BYTES;
-}
-
-/** Refuse a module whose declared memory plus tables do not fit `maxBytes` (§4.3), or
- *  that declares no maximum for either. */
-export function checkModuleLimits(wasm: Uint8Array, maxBytes: number): ModuleLimits {
-  const limits = readModuleLimits(wasm);
-  if (limits.memory && limits.memory.maxPages === null) {
-    throw new Error(
-      "wasm: module declares no memory maximum — refused, since an embedder cannot impose one after instantiation (build with AssemblyScript's --maximumMemory)",
-    );
-  }
-  if (limits.maxTableElements === null) {
-    throw new Error(
-      "wasm: module declares a table with no maximum — refused, since an embedder cannot bound its growth after instantiation",
-    );
-  }
-  const initialPages = limits.memory?.initialPages ?? 0;
-  const initial = initialPages * WASM_PAGE_BYTES + limits.initialTableElements * WASM_TABLE_ELEMENT_BYTES;
-  if (initial > maxBytes) {
-    throw new Error(
-      `wasm: module declares ${initialPages} initial memory pages and ${limits.initialTableElements} table elements — ${initial} bytes, above the host budget of ${maxBytes}`,
-    );
-  }
-  const max = moduleFootprintBytes(limits);
-  if (max > maxBytes) {
-    throw new Error(
-      `wasm: module declares a maximum of ${limits.memory?.maxPages ?? 0} memory pages and ${limits.maxTableElements} table elements — ${max} bytes, above the host budget of ${maxBytes}`,
-    );
-  }
-  return limits;
+  return bytes;
 }
