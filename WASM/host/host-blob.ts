@@ -26,19 +26,14 @@ export interface HostManifest {
   abi: number;
 }
 
-/** The parts of a host blob, in body order after the manifest. */
-export interface HostParts {
-  script: Uint8Array;
-  qjs: Uint8Array;
-  sodium: Uint8Array;
-  mldsa: Uint8Array;
-  transport: Uint8Array;
-}
+/** The parts of a host blob, by `HOST_PART_NAMES`. */
+export type HostParts = Record<(typeof HOST_PART_NAMES)[number], Uint8Array>;
 
 export interface HostBlob extends HostParts {
   manifest: HostManifest;
 }
 
+/** The parts of a host blob, in body order after the manifest. */
 export const HOST_PART_NAMES = ["script", "qjs", "sodium", "mldsa", "transport"] as const;
 
 /** The local service id the host blob's transport claims under `services`. */

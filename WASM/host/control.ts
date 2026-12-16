@@ -8,7 +8,8 @@
 //   answer    [status u8][len u32][bytes]   status 0: the app's answer; 1: an error, as text
 //
 // One request per connection.
-import { errMessage, enc, dec, readU32BE, writeU32BE, u8, Fifo } from "./util.js";
+import { errMessage, enc, dec, readU32BE, u8, Fifo } from "./util.js";
+import { OpArgs } from "./op-frame.js";
 import type { LocalChannels, RawLink } from "../services/socket-seam.js";
 import type { AppHandle } from "./shell-core.js";
 
@@ -62,14 +63,6 @@ function reader(link: RawLink) {
   };
 }
 
-function frame(status: number, bytes: Uint8Array): Uint8Array {
-  const out = new Uint8Array(5 + bytes.length);
-  out[0] = status;
-  writeU32BE(out, 1, bytes.length);
-  out.set(bytes, 5);
-  return out;
-}
-
 export interface ControlOptions {
   dir: string;
   local: LocalChannels;
@@ -92,15 +85,15 @@ export async function serveControl(o: ControlOptions): Promise<string> {
     const body = await r.take(len);
     if (!body || 1 + body[0] > body.length) return link.close(false);
     const name = dec.decode(body.subarray(1, 1 + body[0]));
-    let out: Uint8Array;
+    let out: OpArgs;
     try {
       const app = o.app(name);
       if (!app) throw new Error(name ? `no app ${name} on this node` : "name the app: this node has none or several");
-      out = frame(STATUS_OK, await app.invoke(body.subarray(1 + body[0])));
+      out = new OpArgs().u8(STATUS_OK).blob(await app.invoke(body.subarray(1 + body[0])));
     } catch (e) {
-      out = frame(STATUS_ERROR, enc.encode(errMessage(e)));
+      out = new OpArgs().u8(STATUS_ERROR).text(errMessage(e));
     }
-    link.send(out);
+    link.send(out.build());
     link.close(true);
   }
 }
@@ -134,11 +127,7 @@ export async function controlInvoke(
   const node = await reach(o);
   if (!node) return null;
   const { link, r } = node;
-  const head = new Uint8Array(5 + name.length);
-  writeU32BE(head, 0, 1 + name.length + opFrame.length);
-  head[4] = name.length;
-  head.set(name, 5);
-  link.send(head);
+  link.send(new OpArgs().u32(1 + name.length + opFrame.length).u8(name.length).bytes(name).build());
   link.send(opFrame);
   const status = await r.take(5);
   const body = status && await r.take(readU32BE(status, 1));

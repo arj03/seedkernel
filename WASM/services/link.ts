@@ -123,9 +123,6 @@ const NO_SOCKET: DatagramSocket = { id: 0, port: 0, addresses: "" };
 
 const ev = (name: LinkEvent) => new OpArgs(name);
 
-/** Ceiling on the sockets the driver holds, independent of any guest limit. */
-export { DEFAULT_MAX_RAW_LINKS } from "./net-limits.js";
-
 /** Active transport entrypoint, called with the whole realm argument
  *  `[kind u8][caller 32][body ...]`; `null` means no occupant is bound. */
 export type TransportCall = (input: Parts) => Promise<Uint8Array> | null;

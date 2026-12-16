@@ -31,16 +31,8 @@ if (web.TextDecoder === undefined) {
 // when reporting a wedged transport guest). Everything goes to stderr through
 // `bridge.log`, because stdout carries the app's raw response bytes for --op.
 if (web.console === undefined) {
-  const show = (a: unknown): string => {
-    if (typeof a === "string") return a;
-    // Message first: quickjs's `stack` holds only the frames, not the message.
-    if (a instanceof Error) return a.stack ? String(a) + "\n" + a.stack : String(a);
-    try {
-      const j = JSON.stringify(a);
-      if (j !== undefined) return j;
-    } catch { /* cyclic, or a throwing toJSON: fall through to String */ }
-    return String(a);
-  };
+  // Message first: quickjs's `stack` holds only the frames, not the message.
+  const show = (a: unknown): string => (a instanceof Error && a.stack ? String(a) + "\n" + a.stack : String(a));
   const sink = (...args: unknown[]): void => { bridge.log(args.map(show).join(" ")); };
   web.console = { log: sink, info: sink, debug: sink, warn: sink, error: sink, trace: sink };
 }
