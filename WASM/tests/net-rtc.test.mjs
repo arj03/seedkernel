@@ -8,15 +8,20 @@
 
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { readFileSync } from "node:fs";
 import { importBuilt, testkit } from "./testkit.mjs";
 import { FakeRelay, relayUrl } from "./fake-relay.mjs";
 import {
   makeTransportHost, until, linkedPeers, transportOp, OpArgs, PROTO, generateKeyPair,
 } from "./transport-harness.mjs";
 
-const imp = importBuilt(join(dirname(fileURLToPath(import.meta.url)), ".."));
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const imp = importBuilt(root);
 const { RtcChannel, RtcNetwork, RTC_CHUNK_BYTES, RTC_TAG } = await imp("build/services/net-rtc.js");
 const { combineChannels } = await imp("build/services/socket-seam.js");
+const { readHostBlob } = await imp("build/host/host-blob.js");
+/** The transport a page runs: the web host blob's, without the UDP parts. */
+const webTransport = readHostBlob(new Uint8Array(readFileSync(join(root, "build/host-web.skb")))).transport;
 
 const { test, assert, summary } = testkit();
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -333,6 +338,21 @@ await test("two nodes linked through the relay move to WebRTC", async (keep) => 
   assert(relay.spliceBytes === before, "and not the relay");
   assert((await routes(A)).get(B.peerId) === true && (await routes(B)).get(A.peerId) === true,
     "`routes` reads the peer as direct at both ends");
+});
+
+await test("the web transport, with no UDP parts, moves to WebRTC, with another and with a full one", async (keep) => {
+  const relay = new FakeRelay(), world = new FakeWebRtc();
+  const W1 = keep(await rtcNode(relay, world, { transportBlob: webTransport }));
+  const W2 = keep(await rtcNode(relay, world, { transportBlob: webTransport }));
+  const F = keep(await rtcNode(relay, world));
+  for (const [a, b] of [[W1, W2], [W1, F]]) {
+    await relayLink(a, b);
+    await until(async () => (await routes(a)).get(b.peerId) === true && (await routes(b)).get(a.peerId) === true,
+      4000, "the move to WebRTC");
+    const before = relay.spliceBytes;
+    const resp = await a.request(b.peerId, PROTO, Uint8Array.of(5));
+    assert(resp[0] === 5 && relay.spliceBytes === before, "a request crosses the data channel, not the relay");
+  }
 });
 
 await test("WebRTC runs without contact secrets: a callee offers to a caller it holds no secret for", async (keep) => {

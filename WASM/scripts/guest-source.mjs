@@ -1,9 +1,10 @@
 // The transport bundle's guest program: transport/src/*.js concatenated in a fixed order
-// (util, ake, framing, router, relay, quic, udp, direct, core). The order matters (the
-// parts share one scope, and "use strict" must come first), and this is the only list of
+// (util, ake, framing, router, relay, addr, quic, udp, direct, core). The order matters (the
+// parts share one scope, and "use strict" must come first), and these are the only lists of
 // parts. The op-frame source replaces the marker in util.js. No dependencies, so loc.mjs
 // can use the path list. The first three are the channel alone (`readChannelSource`),
-// which a relay (seedrelay) runs as the responder of every relay link.
+// which a relay (seedrelay) runs as the responder of every relay link. The web transport
+// (`WEB_PARTS`) has no-udp.js in place of quic.js and udp.js.
 
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -11,14 +12,17 @@ import { dirname, join, resolve } from "node:path";
 
 const wasmDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-export const GUEST_PARTS = ["util.js", "ake.js", "framing.js", "router.js", "relay.js", "quic.js", "udp.js", "direct.js", "core.js"];
+export const GUEST_PARTS = ["util.js", "ake.js", "framing.js", "router.js", "relay.js", "addr.js", "quic.js", "udp.js", "direct.js", "core.js"];
+/** A page's transport: no datagram sockets, so no UDP paths and no QUIC. */
+export const WEB_PARTS = GUEST_PARTS.flatMap((f) => (f === "quic.js" ? [] : f === "udp.js" ? ["no-udp.js"] : [f]));
 const OP_FRAME_MARKER = "/* @seedkernel-op-frame */";
 
 /** The channel: the helpers, the link with its handshake and records, and the framers. */
 export const CHANNEL_PARTS = GUEST_PARTS.slice(0, 3);
 
-/** Absolute paths to the parts, in concatenation order. */
-export function guestSourcePaths(parts = GUEST_PARTS) {
+/** Absolute paths to the parts, in concatenation order; by default every part either
+ *  transport has, which is what loc.mjs counts and the source stamp covers. */
+export function guestSourcePaths(parts = [...new Set([...GUEST_PARTS, ...WEB_PARTS])]) {
   return parts.map((f) => join(wasmDir, "transport", "src", f));
 }
 

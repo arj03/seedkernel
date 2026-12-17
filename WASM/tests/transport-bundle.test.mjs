@@ -9,7 +9,7 @@ import ts from "typescript";
 import { testkit, makeAuthor } from "./testkit.mjs";
 // The same assembler the build signs through (scripts/guest-source.mjs), imported instead
 // of copied, so these bundles sign exactly the guest production signs.
-import { readGuestSource } from "../scripts/guest-source.mjs";
+import { readGuestSource, WEB_PARTS } from "../scripts/guest-source.mjs";
 import { TRANSPORT_APP_CONFIG } from "../scripts/transport-config.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -50,6 +50,16 @@ const transportVerified = verifyBundle(sodium, transportBlob);
 const transportAuthor = Buffer.from(transportVerified.author).toString("hex");
 assert(transportVerified.guestSource === stripComments(currentTransportGuest),
   "the shipped transport is the canonical source, op-frame included, less its comments");
+// The web host blob's transport: the same parts but no-udp.js for quic.js and udp.js, and no
+// quic module, since a page has no datagram sockets.
+{
+  const { readHostBlob } = await imp("build/host/host-blob.js");
+  const web = verifyBundle(sodium, readHostBlob(new Uint8Array(readFileSync(join(root, "build/host-web.skb")))).transport);
+  assert(web.guestSource === stripComments(readGuestSource(guestOpFraming(), WEB_PARTS)),
+    "the web host blob's transport is the web parts, op-frame included, less its comments");
+  assert(!/class (QuicPath|UdpNegotiation)\b/.test(web.guestSource) && !web.manifest.modules.some((m) => m.name === "quic"),
+    "and carries neither the UDP paths nor quic.wasm");
+}
 // A bundle signs its guest without comments (bundle-author.ts `stripComments`). Stripped, a
 // source must parse to the tree TypeScript makes of it with its comments removed: here the
 // transport, and the cases a scanner that guessed at `/` would get wrong.

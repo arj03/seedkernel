@@ -50,7 +50,7 @@ const VALUES = sha256(SID, Buffer.from("seedkernel-udp-punch-v1\0"));
 /** The parts as the bundle assembles them (scripts/guest-source.mjs), and what the rest of
  *  the transport gives them: the wake and retried calls (core.js), entropy (ake.js), the negotiation tags
  *  (direct.js) and the `datagrams` event. */
-const UDP_SOURCE = ["util.js", "quic.js", "udp.js"]
+const UDP_SOURCE = ["util.js", "addr.js", "quic.js", "udp.js"]
   .map((f) => readFileSync(join(root, "transport", "src", f), "utf8")).join("\n")
   .replace("/* @seedkernel-op-frame */", guestOpFraming()) + `
 const host = __host;
