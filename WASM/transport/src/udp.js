@@ -141,14 +141,12 @@ function mappedAddress(msg, txn) {
 
 /** An address, as sent to: `port` 0 is `host:*`, any port of a hard NAT. `b` is the host as
  *  `link/udpSend` takes it: `[4][ip 4]` or `[16][ip 16]`, or a name as `[0][len u8][name]`. */
-function addrOf(host, port) { return { host, port, b: hostBytes(host) }; }
-
-function hostBytes(host) {
-  if (host.includes(":")) return concatBytes([Uint8Array.of(16), ipv6Bytes(host)]);
+function addrOf(host, port) {
+  if (host.includes(":")) return { host, port, b: concatBytes([Uint8Array.of(16), ipv6Bytes(host)]) };
   const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (v4) return Uint8Array.of(4, ...v4.slice(1).map(Number));
+  if (v4) return { host, port, b: Uint8Array.of(4, ...v4.slice(1).map(Number)) };
   const name = utf8Encode(host);
-  return concatBytes([Uint8Array.of(0, name.length), name]);
+  return { host, port, b: concatBytes([Uint8Array.of(0, name.length), name]) };
 }
 
 /** The 16 bytes of an IPv6 address in the shape `isIPv6` takes. */
@@ -272,10 +270,10 @@ class Udp {
     return new UdpNegotiation(offer, stun, socket, entropy, values);
   }
 
-  /** `{id, port, addresses}` on `port`, or one the OS picks for 0; or null. */
-  async bind(port = 0) {
+  /** `{id, port, addresses}` on a port the OS picks, or null. */
+  async bind() {
     let r;
-    try { r = await host.call(N_UDP_BIND, port ? Uint8Array.of(port >> 8, port & 0xff) : EMPTY); } catch { return null; }
+    try { r = await host.call(N_UDP_BIND, EMPTY); } catch { return null; }
     const id = readU32BE(r, 0);
     return id === 0 ? null : { id, port: readU16BE(r, 4), addresses: utf8Decode(r.subarray(6)) };
   }
@@ -312,14 +310,14 @@ class Udp {
     try { void host.call(N_UDP_SEND, batch).catch(() => {}); } catch { /* lost */ }
   }
 
-  /** What this turn sent, in one host call. One the budget refuses is lost datagrams, which
-   *  the connection recovers. */
+  /** What this turn sent, in one host call (`send`). One the budget refuses is lost
+   *  datagrams, which the connection recovers. */
   flush() {
     if (this.outLen === 0) return;
     const batch = this.out.slice(0, this.outLen);
     this.outLen = 0;
     this.groupAt = -1;
-    try { void host.call(N_UDP_SEND, batch).catch(() => {}); } catch { /* lost */ }
+    this.send(batch);
   }
 
   listen(id, negotiation) { this.listeners.set(id, negotiation); }
@@ -492,7 +490,7 @@ class UdpNegotiation {
   /** The description, then the candidates that waited for it. */
   describe() {
     this.up(this.offer ? RTC_OFFER : RTC_ANSWER, "");
-    const held = this.held ?? [];
+    const held = this.held;
     this.held = null;
     for (const c of held) this.up(RTC_CANDIDATE, c);
   }

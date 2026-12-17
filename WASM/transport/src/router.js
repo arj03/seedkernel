@@ -13,8 +13,7 @@ const CTL_RETIRE = 0x00;
 // ── the router ────────────────────────────────────────────────────────────────
 
 class Router {
-  constructor(ownPubkey) {
-    this.ownPubkey = ownPubkey;
+  constructor() {
     // By peerId: { links: routable Link[], direct: how many of them lead, held: links read
     // but no longer written, next: round-robin cursor }. Direct links come before relayed
     // ones, and a peer is here exactly while it has a routable link.
@@ -29,8 +28,6 @@ class Router {
     const pool = this.pools.get(peerId);
     return pool ? pool.direct === 0 : core.addrs.get(peerId)?.dest.startsWith(RELAY_SCHEME) === true;
   }
-  /** The origin of the relay a peer's relayed link runs through, "" for none. */
-  relayOf(peerId) { return this.pools.get(peerId)?.links.find((l) => l.relay)?.relay ?? ""; }
 
   /** Round-robin over the direct links, or over the relayed ones when there is none,
    *  answering the link that took the frame or false. */
@@ -67,14 +64,15 @@ class Router {
   /** Add a newly authenticated link, after the double-connect tie-break, which compares
    *  it only with links of its own kind and the peer's same incarnation: a relayed link and
    *  a direct one are two paths, and a link to an earlier run of the peer is one it left
-   *  (core.js `supersede`), not a double connect. A peer's first link marks it up. False
-   *  when the link lost the tie-break, and so does not route. */
+   *  (core.js `supersede`), not a double connect: the link kept is the one whose dialer is
+   *  the lexicographically smaller identity. A peer's first link marks it up. False when
+   *  the link lost the tie-break, and so does not route. */
   promote(peerId, link) {
     let pool = this.pools.get(peerId);
     const rival = pool && pool.links.find((l) => l.weDialed !== link.weDialed && l.relayed === link.relayed
       && l.peerIncarnation === link.peerIncarnation);
     if (rival) {
-      if (!this.canonicalKeep(link)) { this.retire(pool, link); return false; }
+      if (link.weDialed !== (bytesCompare(ownPk, link.peerPubkey) < 0)) { this.retire(pool, link); return false; }
       Router.unlist(pool, rival);
       this.retire(pool, rival);
     }
@@ -117,11 +115,6 @@ class Router {
       pool.held.push(link);
       link.send(Uint8Array.of(KIND_CTL, CTL_RETIRE));
     }
-  }
-
-  /** Keep the link whose dialer is the lexicographically smaller identity. */
-  canonicalKeep(link) {
-    return link.weDialed === (bytesCompare(this.ownPubkey, link.peerPubkey) < 0);
   }
 
   /** Take a link out of its peer's pool; removing the last one marks the peer down. */

@@ -257,7 +257,6 @@ class LinkLimiter {
     slot.released = true;
     if (slot.source === undefined) return;
     const n = this.perSource.get(slot.source);
-    if (n === undefined) return;
     if (n <= 1) this.perSource.delete(slot.source); else this.perSource.set(slot.source, n - 1);
   }
 
@@ -495,7 +494,7 @@ class Core {
   }
 }
 
-const router = new Router(ownPk);
+const router = new Router();
 const reqres = new ReqRes();
 const core = new Core();
 const direct = new Direct();
@@ -551,13 +550,8 @@ entry("wake", () => { onWake(); });
 function sourceOf(addr) {
   const v4 = /^(?:::ffff:)?(\d+\.\d+\.\d+\.\d+)$/i.exec(addr);
   if (v4 || !addr.includes(":")) return v4 ? v4[1] : addr;
-  const [head, tail] = addr.toLowerCase().replace(/%.*$/, "").split("::");
-  const groups = head === "" ? [] : head.split(":");
-  if (tail !== undefined) {
-    const rest = tail === "" ? [] : tail.split(":");
-    groups.push(...Array(Math.max(0, 8 - groups.length - rest.length)).fill("0"), ...rest);
-  }
-  return groups.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(":") + "::/64";
+  const b = ipv6Bytes(addr.toLowerCase().replace(/%.*$/, ""));
+  return [0, 2, 4, 6].map((at) => readU16BE(b, at).toString(16)).join(":") + "::/64";
 }
 
 /** Platform-opened link event (§12.2): an accepted socket, or a WebRTC data channel that

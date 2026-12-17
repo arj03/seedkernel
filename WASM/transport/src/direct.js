@@ -87,7 +87,7 @@ class Direct {
    *  through, else at this node's home relay, on both its ports, which already sees this
    *  node's address, so asking it tells no one new, then the configured servers. */
   iceServersFor(peer) {
-    const relay = router.relayOf(peer) || relays.home;
+    const relay = router.pools.get(peer)?.links.find((l) => l.relay)?.relay || relays.home;
     const atRelay = relay ? RELAY_STUN_PORTS.map((port) => ({ urls: `stun:${relayHost(relay)}:${port}` })) : [];
     return [...atRelay, ...this.iceServers];
   }
@@ -96,7 +96,7 @@ class Direct {
   pending() {
     let n = 0;
     for (const e of this.byPeer.values()) {
-      if (!authedData(e)) n++;
+      if (e.data === null || e.data.peerId === "") n++;
     }
     return n;
   }
@@ -239,9 +239,6 @@ class Direct {
     if (this.byPeer.get(e.peer) === e) this.byPeer.delete(e.peer);
   }
 }
-
-/** Whether this negotiation's data link ever authenticated. */
-function authedData(e) { return e.data !== null && e.data.peerId !== ""; }
 
 /** An `rtc:` negotiation link the host holds, in a UDP negotiation's shape (udp.js): what
  *  it says up comes as `linkBytes` (`NegotiationLink`), and its data link as a `linkOpen`

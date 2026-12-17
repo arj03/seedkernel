@@ -127,7 +127,6 @@ class RelayConn {
   }
 
   onMessage(m) {
-    if (m.length === 0) return;
     const type = m[0], body = m.subarray(1);
     if (type === R_REGISTERED && !this.registered) {
       this.registered = true;
@@ -182,14 +181,12 @@ class Relays {
     return c && c.registered ? 1 : 2;
   }
 
-  /** Stay registered on the relay at `url` (`relayAddr`), leaving any other; "" leaves. A
-   *  `secret` stands in for one the URL names. Resolves once registered there, or once
-   *  that attempt has failed and a redial is due. Links already up stay up. */
-  async join(url, secret = null) {
+  /** Stay registered on the relay at `url`, which the `relay` op checked (`relayAddr`),
+   *  leaving any other; "" leaves. A `secret` stands in for one the URL names. Resolves
+   *  once registered there, or once that attempt has failed and a redial is due. Links
+   *  already up stay up. */
+  async join(url, secret) {
     const addr = url === "" ? null : relayAddr(url);
-    if (url !== "" && !addr) {
-      throw new Error("transport: relay needs ws[s]://<key>[.<secret>]@host:port, with no path");
-    }
     if (addr && secret) addr.secret = secret;
     const origin = addr ? addr.origin : null;
     const old = this.homeConn();

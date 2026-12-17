@@ -414,10 +414,11 @@ class Link {
     return r;
   }
 
+  /** Once per link: a dial's at boot, an accept's once its msg1 opens. */
   async ensureKeys() {
-    if (!this.myEph) this.myEph = await boxKeypair();
+    this.myEph = await boxKeypair();
     // Only the initiator publishes an encapsulation key.
-    if (this.weDialed && !this.myKem) this.myKem = await kemKeypair(await randomBytes(64));
+    if (this.weDialed) this.myKem = await kemKeypair(await randomBytes(64));
   }
 
   /** The pre-auth deadline, 0 disabling it; after authentication `armIdle` takes over. */
@@ -486,10 +487,6 @@ class Link {
    *  promise that settles once it is on the wire or the link has failed. */
   send(frame) {
     if (this.closed) return;
-    // A frame that would seal past the cap would tear the link down at the receiver.
-    if (frame.length > maxFrameBytes - TAG_LEN) return;
-    // An empty record is the authenticated end-of-stream marker, never app data.
-    if (frame.length === 0) return;
     if (this.authed) {
       if (this.sendEpoch >= REJECT_AFTER_EPOCHS) { this.close(); return; }
       if (this.outboundQueuedSlices >= maxOutboundQueueSlices
@@ -646,8 +643,7 @@ class Link {
     }
     // Steps settle in order and never reject, so the read is done when the last one is.
     this.lastStep = undefined;
-    let ok;
-    try { ok = this.framer.push(bytes, this.deliver); } catch { this.refuse(); return; }
+    const ok = this.framer.push(bytes, this.deliver);
     if (ok === true) return this.lastStep;
     if (ok === false) { this.refuse(); return; }
     return ok.then((good) => (good ? this.lastStep : this.refuse()), () => this.refuse());
@@ -979,8 +975,7 @@ class Link {
   /** End the wire now, outside the work chain, since a step waiting on the wire would
    *  otherwise block the chain from reaching the teardown (§12.6). Idempotent. */
   severWire() {
-    try { if (this.framer && this.framer.abort) this.framer.abort(); }
-    catch { /* already gone */ }
+    if (this.framer && this.framer.abort) this.framer.abort();
   }
 
   teardown() {
