@@ -65,7 +65,7 @@ export interface LinkBackend extends RawNet {
 }
 
 /** The `link` handlers: raw bytes over an opaque link id (§12.1); inbound bytes arrive as
- *  `handle` events. */
+ *  `linkBytes` events. */
 export function linkService(net: LinkBackend): ServiceHandlers<"link"> {
   return {
     // -> [link u32][stream u8], link 0 for no route.
@@ -158,8 +158,10 @@ class LinkOutboundOwner {
   private readonly queued = new Fifo<number>();
   private charged = 0; // === sum(queued)
   private closed = false;
-  /** The occupant's `link/pause`, wired to the link's reads by `register`. */
+  /** The occupant's `link/pause`, and the release of the reads held for it when it goes,
+   *  both wired to the link's reads by `register`. */
   pause: (paused: boolean) => void = () => {};
+  dropReads: () => void = () => {};
 
   constructor(
     readonly channel: RawLink,
@@ -564,12 +566,10 @@ export class TransportHost {
       this.releaseInboundRead(activeBytes);
       activeBytes = -1;
     };
+    // Every teardown ends in `channelClosed`, which gives the held reads back.
+    link.dropReads = dropHeld;
     /** Registered and not closing: a link the occupant closed reads nothing more. */
     const live = () => this.links.get(linkId) === link && !this.ending.has(link);
-    const failReadSide = () => {
-      dropHeld();
-      this.dropLink(linkId, link);
-    };
     const resume = () => {
       if (!paused && live()) channel.resume?.();
     };
@@ -611,10 +611,10 @@ export class TransportHost {
     channel.onData((bytes) => {
       if (!live()) return;
       // Only a platform-framed message can be this large; refuse it before it is copied.
-      if (bytes.length > MAX_LINK_READ_BYTES) { failReadSide(); return; }
+      if (bytes.length > MAX_LINK_READ_BYTES) { this.dropLink(linkId, link); return; }
       // A resumable socket reads nothing more until it is resumed, so past the budget it
       // waits for room (`releaseRead`) instead of failing.
-      if (!this.reserveInboundRead(bytes.length, channel.resume !== undefined)) { failReadSide(); return; }
+      if (!this.reserveInboundRead(bytes.length, channel.resume !== undefined)) { this.dropLink(linkId, link); return; }
       if (activeBytes < 0 && !paused) {
         if (dispatchRead(bytes)) releaseRead();
         return;
@@ -622,7 +622,7 @@ export class TransportHost {
       // A custom RawLink may reuse its callback buffer, so a held read owns its bytes.
       held.push(new Uint8Array(bytes));
     });
-    channel.onClose(() => { dropHeld(); this.channelClosed(linkId, link); });
+    channel.onClose(() => this.channelClosed(linkId, link));
     return linkId;
   }
 
@@ -643,6 +643,7 @@ export class TransportHost {
     clearTimeout(this.ending.get(link));
     this.ending.delete(link);
     link.releaseAll();
+    link.dropReads();
     const report = (ret: Uint8Array) => {
       const reason = dec.decode(ret.subarray(1));
       if (ret.length > 0 && ret[0] > 0) this.logLinkDown(linkId, link.channel, reason);

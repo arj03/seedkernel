@@ -53,7 +53,11 @@ function policy(name) {
 const connsPerPeer = Math.max(1, policy("connsPerPeer"));
 // The admit lint's peers as hex keys, or null to admit everyone (`admits`, ake.js).
 const configuredAdmitPeers = LOCAL.admitPeers ?? APP.admitPeers;
-if (!Array.isArray(configuredAdmitPeers)) throw new Error("transport: config admitPeers must be an array");
+// Checked here, since a key that can never match refuses its peer in the silence every
+// refusal is (ake.js `stall`).
+if (!Array.isArray(configuredAdmitPeers) || !configuredAdmitPeers.every(hex32)) {
+  throw new Error("transport: config admitPeers must be an array of keys, each 64 lowercase hex characters");
+}
 const admitPeers = configuredAdmitPeers.length > 0 ? new Set(configuredAdmitPeers) : null;
 /** One cohort member as an operator types it: `pk[.secret]@dest`, where `.secret` is that
  *  peer's contact secret and `dest` is `[scheme://]host:port[/path]` (bare means tcp), or

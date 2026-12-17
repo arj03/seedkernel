@@ -38,7 +38,8 @@ export interface CausalClock {
 
 /** Everything a target needs to construct one confined guest realm. */
 export interface RealmOptions {
-  /** Guest source. Must declare the one `handle(arg)` entrypoint. */
+  /** Guest source, defining the entrypoints it is reached at (guest-seam.ts
+   *  `GUEST_ENTRYPOINTS`). */
   source: string;
   /** The seam this realm calls out through: its whole view of the host. */
   hostCall: HostCall;
@@ -55,7 +56,7 @@ export interface RealmOptions {
 
 /** One confined guest realm, independent of the target that implements it. */
 export interface Realm {
-  /** Invoke `handle` with `[kind u8][caller 32][body ...]`, serialized per realm. An omitted
+  /** Invoke the entrypoint for `[kind u8][caller 32][body ...]`, serialized per realm. An omitted
    *  deadline means a host-initiated call on this realm's own ceiling. */
   call(payload: Parts, deadlineMs?: number, causalClock?: CausalClock): Promise<Uint8Array>;
   dispose(): void;

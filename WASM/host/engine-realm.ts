@@ -305,7 +305,7 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
       causalContext.run(causalClock, () => {
         try {
           const len = stage(payload, true);
-          // Runs `handle` to its first await and drains the continuations it queued.
+          // Runs the entrypoint to its first await and drains the continuations it queued.
           deferred = enter(budget, causalClock, (deadlineNs) => R_Invoke(id, len, deadlineNs)) === 1;
         } catch (err) {
           // Interrupt or engine fault: nothing inside will report. An answer already

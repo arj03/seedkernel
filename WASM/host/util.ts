@@ -21,7 +21,7 @@ export const EMPTY = new Uint8Array(0);
 export const ONE = new Uint8Array([1]);
 export const ZERO = new Uint8Array([0]);
 
-/** Who a realm's `handle` is entered for: the envelope's first byte, `[kind u8][caller 32]`,
+/** Who a realm is entered for: the envelope's first byte, `[kind u8][caller 32]`,
  *  which only the host writes (§12.2). */
 export const CALLER_HOST = 0;
 /** A peer, through the slot's `protocols` claim; the caller is the key the occupant

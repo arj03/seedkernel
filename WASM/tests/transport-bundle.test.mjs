@@ -362,11 +362,14 @@ for (const [what, localConfig] of [
   ["a port out of range", { peers: [`${PK}@loopback:70000`] }],
   ["an object where a reference belongs", { peers: [{ peerId: PK, dest: "tcp://loopback:1" }] }],
   ["a malformed contact secret", { contactSecret: "not a secret" }],
+  // An admitted key that can never match refuses its peer in silence.
+  ["an uppercase admitted key", { admitPeers: ["AB".repeat(32)] }],
+  ["a short admitted key", { admitPeers: ["ab".repeat(20)] }],
 ]) {
   let msg = "";
   try { await reinstallTransport(a, transportBundleAt(3, replacementKeys), { localConfig }); }
   catch (e) { msg = e.message; }
-  assert(/config (peers|contactSecret)/.test(msg), `${what} fails the load (${msg || "it loaded"})`);
+  assert(/config (peers|contactSecret|admitPeers)/.test(msg), `${what} fails the load (${msg || "it loaded"})`);
 }
 assert((await request(a.app, bId, new Uint8Array([3]))).length === 1,
   "…and those refusals too left the standing transport serving");

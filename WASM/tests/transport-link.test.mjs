@@ -1959,6 +1959,23 @@ await test("DRIVER BACKPRESSURE: link/pause holds a link's reads until it resume
   assert(h.pending.length === 1 && channel.closes === 0, "then the next, in order");
 });
 
+// A hard close fires no `onClose`, so the reads a paused link holds go back to the shared
+// budget when the driver drops it, or every other link would be refused past it for good.
+await test("DRIVER BACKPRESSURE: a paused link closed with reads held gives them back", async (keep) => {
+  const h = queuedReadDriver(keep);
+  await h.driver.start();
+  const first = h.factory.give(new UnpausableChannel());
+  const second = h.factory.give(new UnpausableChannel());
+  await settle(0);
+  const net = h.driver.rawNet();
+  net.pause(1, true);
+  for (let i = 0; i < MAX_INBOUND_HOLD_SLICES; i++) first.emit(Uint8Array.of(1));
+  net.close(1, false);
+  await settle(0);
+  second.emit(Uint8Array.of(2));
+  assert(second.closes === 0 && h.pending.length === 1, "the closed link's held reads no longer count");
+});
+
 // `link/send` answers what the link still holds for the wire, so a forwarding occupant
 // knows when to stop reading the other side.
 await test("DRIVER BACKPRESSURE: a send answers the link's backlog, and an empty one only asks", async (keep) => {
