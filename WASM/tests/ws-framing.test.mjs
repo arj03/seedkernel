@@ -60,7 +60,7 @@ const guestSrc =
   `globalThis.__wsTestExports = {
     WsFramer, Pieces, MERGE_BELOW, LengthFramer,
     WS_OP_CONT, WS_OP_BINARY, WS_OP_CLOSE, WS_OP_PING, WS_OP_PONG,
-    MAX_HANDSHAKE_FRAME_BYTES, MAX_WS_HANDSHAKE,
+    MAX_HANDSHAKE_FRAME_BYTES, MAX_WS_HANDSHAKE, headerValue,
   };`;
 
 /** How many times a sandbox's framers have asked the host for entropy. */
@@ -371,6 +371,22 @@ async function run() {
         ok(r === false, "a head one byte over MAX_WS_HANDSHAKE closes the link");
       }
     }
+  }
+
+  {
+    // Header values: matched case-insensitively at a line start, spaces and tabs around
+    // them dropped, a blank one passed over.
+    const head = "GET / HTTP/1.1\r\nX-Sec-WebSocket-Key: no\r\nSec-WebSocket-Key:  \t \r\n" +
+      "SEC-WEBSOCKET-KEY: \t a b \t\r\nSec-WebSocket-Key: later";
+    assertEqual(WS.headerValue(head, "sec-websocket-key"), "a b", "the first non-blank value, trimmed, wherever the case");
+    assertEqual(WS.headerValue(head, "sec-websocket-accept"), null, "an absent header is null");
+    // A head's worth of spaces inside a value took a regex anchored at the end time
+    // quadratic in them: hundreds of milliseconds per handshake at the head's ceiling.
+    const spaced = "GET / HTTP/1.1\r\nSec-WebSocket-Key: a" + " ".repeat(WS.MAX_WS_HANDSHAKE) + "b";
+    const t = performance.now();
+    const v = WS.headerValue(spaced, "sec-websocket-key");
+    const ms = performance.now() - t;
+    ok(v.length === WS.MAX_WS_HANDSHAKE + 2 && ms < 50, `a value of ${WS.MAX_WS_HANDSHAKE} spaces reads in linear time (${ms.toFixed(1)} ms)`);
   }
 
   {

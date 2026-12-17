@@ -326,12 +326,18 @@ class WsFramer {
   }
 }
 
-/** Case-insensitively read a header value from an HTTP head. `name` is a literal header
- *  name, used in the pattern as is. A blank value does not match; the lookahead keeps the
- *  lazy group from returning leading whitespace. */
+/** Case-insensitively read a header value from an HTTP head, without the spaces and tabs
+ *  around it. `name` is lower case. A blank value does not match. One pass per line: a
+ *  regex anchored at the end retries from every space, quadratic in a header of them. */
 function headerValue(head, name) {
-  const m = new RegExp("^" + name + ":[ \\t]*(?![ \\t])(.+?)[ \\t]*$", "im").exec(head);
-  return m ? m[1] : null;
+  for (const line of head.split("\r\n")) {
+    if (line[name.length] !== ":" || line.slice(0, name.length).toLowerCase() !== name) continue;
+    let a = name.length + 1, b = line.length;
+    while (a < b && (line[a] === " " || line[a] === "\t")) a++;
+    while (b > a && (line[b - 1] === " " || line[b - 1] === "\t")) b--;
+    if (a < b) return line.slice(a, b);
+  }
+  return null;
 }
 
 /** The listener label that means WebSocket (`--listen ws=host:port`); others use length
