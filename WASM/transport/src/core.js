@@ -169,7 +169,7 @@ function arm(at) {
     wakeAt = Infinity;
     owedAt = at;
   };
-  try { void host.call(N_TIMER_ARM, args([ms], [])).catch(refused); } catch { refused(); }
+  try { void host.call(N_TIMER_ARM, argU32(ms)).catch(refused); } catch { refused(); }
 }
 
 /** Expire what is due and arm for the soonest remaining deadline; an early wake just
@@ -522,24 +522,21 @@ function entry(name, fn) { ops[name] = fn; }
 /** The ops an app may name; null-prototype, so `toString` is not one. */
 const APP_OPS = Object.assign(Object.create(null), { send: 1, peers: 1 });
 
-/** Run one op of `body` for `caller`, the host's zero id or an app's. */
-function runOp(body, caller) {
+/** Run one op of `body` for `caller`, the host's zero id or an app's; an app may name only
+ *  APP_OPS. */
+function runOp(body, caller, app) {
   if (owedAt < Infinity) wakeBy(owedAt);
   const { op, args } = readOp(body);
+  // Only the host reaches onHost, so this is a real boundary.
+  if (app && !APP_OPS[op]) throw new Error("transport: '" + op + "' is the host's, not an app's");
   const fn = ops[op];
   if (!fn) throw new Error("transport: no op '" + op + "'");
   return fn(new Reader(args), caller) || EMPTY;
 }
 
 const HOST_ID = new Uint8Array(32);
-function onHost(body) { return runOp(body, HOST_ID); }
-
-function onApp(app, body) {
-  // Only the host reaches onHost, so this is a real boundary.
-  const { op } = readOp(body);
-  if (!APP_OPS[op]) throw new Error("transport: '" + op + "' is the host's, not an app's");
-  return runOp(body, app);
-}
+function onHost(body) { return runOp(body, HOST_ID, false); }
+function onApp(app, body) { return runOp(body, app, true); }
 
 /** The realm's wake (§12.3): walk the deadlines (`onWake`). */
 entry("wake", () => { onWake(); });
@@ -580,7 +577,7 @@ entry("linkOpen", (r) => {
 entry("linkBytes", async (r) => {
   const link = linksById.get(r.u32());
   if (link) await link.onWire(r.blob());
-  return EMPTY; // an async op bypasses `handle`'s `|| EMPTY`
+  return EMPTY; // an async op bypasses `runOp`'s `|| EMPTY`
 });
 
 /** The socket closed. Answers `[severity u8][reason utf8]` (`closeReason`, ake.js), once
@@ -613,7 +610,7 @@ entry("datagrams", (r) => { udp.onDatagrams(r); });
 /** App-facing send, deferred: the response is another invocation of this realm. */
 entry("send", (r, caller) => {
   const noReply = r.u8() === 1;
-  // Views, copied into the frame synchronously by `buildReq`. Checked before any copy, and
+  // Views, copied into the frame synchronously by `request`. Checked before any copy, and
   // loud: a caller error.
   const to = r.peer("send");
   const proto = r.blob();

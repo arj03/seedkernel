@@ -275,8 +275,8 @@ class QuicPath {
   output(r, flags) {
     // What was asked once is done, and the keys it carried are the module's alone.
     this.flags &= ~(flags & (QF_HS_KEYS | QF_KEYS | QF_CLOSE));
-    if (flags & QF_HS_KEYS && this.hsKeys) { this.hsKeys.fill(0); this.hsKeys = null; }
-    if (flags & QF_KEYS && this.keySet) { this.keySet.fill(0); this.keySet = null; }
+    if (flags & QF_HS_KEYS) { this.hsKeys.fill(0); this.hsKeys = null; }
+    if (flags & QF_KEYS) { this.keySet.fill(0); this.keySet = null; }
     const events = r[0];
     const accepted = readU32BE(r, 1);
     if (accepted > 0) {

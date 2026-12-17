@@ -191,14 +191,19 @@ class ReqRes {
   }
 
   /** Send one request for an app. `d` is its deferred (null for noReply, corr 0). `proto`
-   *  and `payload` are borrowed views, so `buildReq` runs before any await.
+   *  and `payload` are borrowed views, so the frame is built before any await.
    *  `requestTimeoutMs` bounds the correlation, not the caller (§12.3); a frame no link
    *  accepted fails at once. */
   request(d, to, proto, payload, noReply) {
     const corr = noReply ? 0 : this.nextCorr++;
     // corr is a u32 on the wire; 0 is noReply's.
     if (this.nextCorr > 0xffffffff) this.nextCorr = 1;
-    const frame = this.buildReq(corr, noReply, proto, payload);
+    const frame = new Uint8Array(REQ_HEAD_LEN + proto.length + payload.length);
+    frame[0] = noReply ? KIND_REQ | FLAG_NO_REPLY : KIND_REQ;
+    writeU32BE(frame, 1, corr);
+    frame[REQ_PROTO_LEN_AT] = proto.length;
+    frame.set(proto, REQ_HEAD_LEN);
+    frame.set(payload, REQ_HEAD_LEN + proto.length);
     if (noReply) { this.put(0, to, frame); return; }
     const p = { to, d, due: requestTimeoutMs > 0 ? dueIn(requestTimeoutMs) : Infinity, relayedBytes: 0, held: null, link: null };
     this.pending.set(corr, p);
@@ -263,16 +268,6 @@ class ReqRes {
     for (const [corr, p] of this.pending) {
       if (p.link === link) this.finish(corr, null);
     }
-  }
-
-  buildReq(corr, noReply, proto, payload) {
-    const frame = new Uint8Array(REQ_HEAD_LEN + proto.length + payload.length);
-    frame[0] = noReply ? KIND_REQ | FLAG_NO_REPLY : KIND_REQ;
-    writeU32BE(frame, 1, corr);
-    frame[REQ_PROTO_LEN_AT] = proto.length;
-    frame.set(proto, REQ_HEAD_LEN);
-    frame.set(payload, REQ_HEAD_LEN + proto.length);
-    return frame;
   }
 
   onFrame(from, frame, fromPubkey, link) {

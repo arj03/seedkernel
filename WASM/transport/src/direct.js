@@ -88,7 +88,9 @@ class Direct {
    *  node's address, so asking it tells no one new, then the configured servers. */
   iceServersFor(peer) {
     const relay = router.pools.get(peer)?.links.find((l) => l.relay)?.relay || relays.home;
-    const atRelay = relay ? RELAY_STUN_PORTS.map((port) => ({ urls: `stun:${relayHost(relay)}:${port}` })) : [];
+    // The relay's host, without its origin's scheme and port.
+    const host = relay && relay.slice(relay.indexOf("://") + 3).replace(/:\d+$/, "");
+    const atRelay = relay ? RELAY_STUN_PORTS.map((port) => ({ urls: `stun:${host}:${port}` })) : [];
     return [...atRelay, ...this.iceServers];
   }
 

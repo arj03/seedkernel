@@ -62,11 +62,6 @@ function relayOrigin(url) {
   return m ? m[1].toLowerCase() + "://" + m[2].toLowerCase() : null;
 }
 
-/** The host a relay origin names, without its port. */
-function relayHost(origin) {
-  return origin.slice(origin.indexOf("://") + 3).replace(/:\d+$/, "");
-}
-
 /** The splice socket the relay at `origin` joins under `ticket`. */
 function spliceDest(origin, ticket) {
   return origin + RELAY_WIRE + "?splice=" + toHex(ticket);
@@ -80,7 +75,6 @@ class RelayConn {
     this.key = addr.key;
     this.secret = addr.secret;
     this.link = null;
-    this.linkId = 0;
     this.registered = false;
     this.upSince = Infinity;   // when it registered
     this.gone = false;
@@ -96,7 +90,6 @@ class RelayConn {
       this.onLinkClosed();
       return false;
     }
-    this.linkId = opened.linkId;
     // Pinned to the relay's key, on the public network's root so one relay serves every
     // network, and outside the peer lint. The home relay's link never idles out.
     this.link = new Link({
@@ -105,7 +98,7 @@ class RelayConn {
       idleMs: this.origin === relays.home ? 0 : linkIdleTimeoutMs, rekeyAfterFrames: RELAY_REKEY_AFTER_FRAMES,
       onAuth: () => {}, onFrame: (_peer, m) => this.onMessage(m), onClose: () => this.onLinkClosed(),
     });
-    linksById.set(this.linkId, this);
+    linksById.set(opened.linkId, this);
     return true;
   }
 
@@ -115,9 +108,6 @@ class RelayConn {
     if (this.gone) return Promise.resolve(false);
     return new Promise((settle) => this.waiters.push(settle));
   }
-
-  /** Keep the link while it is the home relay's, rather than leaving it once idle. */
-  keep() { if (this.link) this.link.idleMs = 0; }
 
   /** Resolves true once the record is on the wire, false when it was not. */
   async send(bytes) {
@@ -229,7 +219,8 @@ class Relays {
 
   async dialHome() {
     const c = await this.conn(this.homeAddr, true);
-    c.keep();
+    // Kept while it is the home relay's, rather than left once idle.
+    if (c.link) c.link.idleMs = 0;
     await c.ready();
   }
 

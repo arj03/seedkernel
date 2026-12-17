@@ -65,14 +65,6 @@ function argU32(v) {
   writeU32BE(b, 0, v);
   return b;
 }
-/** `[u32 fields][u8 fields][raw tail]`, in each op's fixed order. */
-function args(u32s, u8s, tail) {
-  const parts = [];
-  for (const v of u32s) parts.push(argU32(v));
-  if (u8s.length) parts.push(Uint8Array.from(u8s));
-  if (tail) parts.push(tail);
-  return concatBytes(parts);
-}
 
 // ── inbound argument decoding ─────────────────────────────────────────────────
 

@@ -495,7 +495,8 @@ class UdpNegotiation {
     for (const c of held) this.up(RTC_CANDIDATE, c);
   }
 
-  up(tag, text) { if (!this.dead && this.sink) this.sink.up(tag, text); }
+  /** Only after `start`, and only while alive: `start` and dead-checked events call it. */
+  up(tag, text) { this.sink.up(tag, text); }
 
   addOwn(c) {
     if (this.own.has(c)) return;

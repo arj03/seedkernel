@@ -211,7 +211,7 @@ function channelIdentityMessage(root, th, id) {
  *  The destination selects the codec (§12.1). */
 async function netLinkOpen(dest) {
   let r;
-  try { r = await host.call(N_LINK_OPEN, utf8Encode(dest)); } catch { return { linkId: 0, stream: false }; }
+  try { r = await host.call(N_LINK_OPEN, utf8Encode(dest)); } catch { return { linkId: 0 }; }
   return { linkId: readU32BE(r, 0), stream: r[4] === 1 };
 }
 /** Resolves once the host has accepted `bytes`, then `tail` if given. */
@@ -240,7 +240,7 @@ function hostChannel(linkId) {
 /** Never throws out of a teardown: a close the host-call budget refuses is asked again
  *  (`callRetried`, core.js). */
 function netLinkClose(linkId, graceful) {
-  callRetried(N_LINK_CLOSE, args([linkId], [graceful ? 1 : 0]));
+  callRetried(N_LINK_CLOSE, [argU32(linkId), Uint8Array.of(graceful ? 1 : 0)]);
 }
 /** Hand one decoded request to the host's claim routing:
  *  `[claimLen u8, high bit set when the sender wants no reply][claim][attribution 32]
@@ -256,11 +256,6 @@ function netLinkDeliver(claim, attribution, payload, noReply) {
 // cannot flush the set; the oldest is evicted at the cap.
 const MAX_SEEN_PROBES = 4096;
 const seenProbes = new Set();
-function probeSeen(ephI) { return seenProbes.has(toHex(ephI)); }
-function rememberProbe(ephI) {
-  if (seenProbes.size >= MAX_SEEN_PROBES) seenProbes.delete(seenProbes.values().next().value);
-  seenProbes.add(toHex(ephI));
-}
 
 /** Peer lint (§12.6), on a verified identity: msg3 when accepting, msg2 when dialing. */
 function admits(peerBytes) {
@@ -285,7 +280,6 @@ class Link {
     // The one peer this accept is for (msg3 must name it); empty takes whoever
     // authenticates.
     this.acceptPeerId = spec.acceptPeerId || "";
-    this.source = spec.source;               // remoteAddr for the limiter, if any
     this.onAuth = spec.onAuth;
     this.onFrame = spec.onFrame;
     // Called the moment the link closes, before its teardown runs.
@@ -363,7 +357,8 @@ class Link {
 
     // The half-open slot before any key material, so a refusal costs no keypair.
     if (spec.limiter) {
-      this.slot = spec.limiter.acquire(this.source, () => this.abort());
+      // `source` is the remote address the per-source cap counts, if any.
+      this.slot = spec.limiter.acquire(spec.source, () => this.abort());
       if (!this.slot) {
         this.abort();
         return;
@@ -646,7 +641,7 @@ class Link {
     const ok = this.framer.push(bytes, this.deliver);
     if (ok === true) return this.lastStep;
     if (ok === false) { this.refuse(); return; }
-    return ok.then((good) => (good ? this.lastStep : this.refuse()), () => this.refuse());
+    return ok.then((good) => (good ? this.lastStep : this.refuse()));
   }
 
   /** Route one whole link message. It carries no type: this end's role and progress pick
@@ -746,19 +741,6 @@ class Link {
     }
   }
 
-  /** msg3's `[id][sig][incarnation]`: the verified id, keeping the incarnation. */
-  async openIdentity(key, ct, th) {
-    const r = await this.openZero(key, ct);
-    if (!r.ok) return null;
-    const plain = r.pt;
-    const id = plain.slice(0, PK_LEN);
-    const sig = plain.slice(PK_LEN, PK_LEN + SIG_LEN);
-    if (!(await verify(id, sig, channelIdentityMessage(this.root, th, id)))) return null;
-    if (bytesCompare(id, ownPk) === 0) return null; // our own traffic reflected
-    this.peerIncarnation = toHex(plain.subarray(PK_LEN + SIG_LEN));
-    return id;
-  }
-
   async sendMsg1() {
     const eph = this.myEph.publicKey.subarray(0, EPH_LEN);
     const kemPk = this.myKem.publicKey;
@@ -786,10 +768,12 @@ class Link {
     if (!probe.ok) { this.stall(); return; }
     // A msg1 can be replayed, so each is accepted once, before any expensive work
     // (§12.6.2).
-    if (probeSeen(ephI)) { this.stall(); return; }
+    const probeId = toHex(ephI);
+    if (seenProbes.has(probeId)) { this.stall(); return; }
     // Proved: move off the contended budget before the expensive work.
     if (this.slot && !this.slot.limiter.promote(this.slot)) { this.stall(); return; }
-    rememberProbe(ephI);
+    if (seenProbes.size >= MAX_SEEN_PROBES) seenProbes.delete(seenProbes.values().next().value);
+    seenProbes.add(probeId);
     this.armDeadline(handshakeTimeoutMs);
     await this.ensureKeys();
     // Each secret is the link's as soon as it exists, so `clearEphemeral` wipes it on
@@ -856,8 +840,16 @@ class Link {
 
   async onMsg3(w3) {
     if (w3.length !== M3_LEN) { this.stall(); return; }
-    const idI = await this.openIdentity(await this.kdf([this.ee, this.kemSecret], this.th, LABEL_M3), w3, this.th);
-    if (!idI) { this.stall(); return; }
+    // `[id][sig][incarnation]`, refused when it is this node's own traffic reflected.
+    const r = await this.openZero(await this.kdf([this.ee, this.kemSecret], this.th, LABEL_M3), w3);
+    if (!r.ok) { this.stall(); return; }
+    const idI = r.pt.slice(0, PK_LEN);
+    const sig = r.pt.subarray(PK_LEN, PK_LEN + SIG_LEN);
+    if (!(await verify(idI, sig, channelIdentityMessage(this.root, this.th, idI))) || bytesCompare(idI, ownPk) === 0) {
+      this.stall();
+      return;
+    }
+    this.peerIncarnation = toHex(r.pt.subarray(PK_LEN + SIG_LEN));
     // The lint, on a verified key, and the one peer this accept is for, if it has one. It
     // closes instead of stalling, since the dialer already verified this node at msg2
     // (§12.6).
@@ -871,10 +863,8 @@ class Link {
   /** Each key is the link's as soon as it exists, so `teardown` wipes it on every path. */
   async deriveConcealedSession() {
     const derive = (label) => this.kdf([this.ee, this.kemSecret], this.th, label);
-    if (this.weDialed) this.sendKey = await derive(LABEL_I2R);
-    else this.recvKey = await derive(LABEL_I2R);
-    if (this.weDialed) this.recvKey = await derive(LABEL_R2I);
-    else this.sendKey = await derive(LABEL_R2I);
+    this.sendKey = await derive(this.weDialed ? LABEL_I2R : LABEL_R2I);
+    this.recvKey = await derive(this.weDialed ? LABEL_R2I : LABEL_I2R);
     this.clearEphemeral(); // forward secrecy
   }
 
@@ -922,7 +912,7 @@ class Link {
       try { this.received(body); } catch { this.abort(true); }
       return;
     }
-    if (!this.recvKey || body.length < TAG_LEN || body.length > maxFrameBytes) { this.abort(true); return; }
+    if (body.length < TAG_LEN || body.length > maxFrameBytes) { this.abort(true); return; }
     if (this.recvEpoch >= REJECT_AFTER_EPOCHS) { this.abort(); return; }
     return this.openRecord(body);
   }
@@ -981,19 +971,15 @@ class Link {
   teardown() {
     this.severWire();
     this.due = Infinity;
-    this.releaseSlot();
+    if (this.slot) {
+      this.slot.limiter.release(this.slot);
+      this.slot = null;
+    }
     // The pre-auth queue stays, for `forget` (core.js) to hand on.
     if (this.sendKey) this.sendKey.fill(0);
     if (this.recvKey) this.recvKey.fill(0);
     this.sendKey = null;
     this.recvKey = null;
     this.clearEphemeral();
-  }
-
-  releaseSlot() {
-    if (!this.slot) return;
-    const slot = this.slot;
-    this.slot = null;
-    slot.limiter.release(slot);
   }
 }

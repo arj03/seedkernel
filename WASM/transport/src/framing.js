@@ -137,7 +137,7 @@ function wsHead(p, masked, cap) {
 
 class WsFramer {
   /** `authority` and `path` are the dialed target, for the client's request. */
-  constructor(put, weDialed, authority, path = "/") {
+  constructor(put, weDialed, authority, path) {
     this.put = put;
     this.client = weDialed;
     this.cap = MAX_HANDSHAKE_FRAME_BYTES;
