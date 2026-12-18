@@ -11,7 +11,6 @@ import (
 	"context"
 	crand "crypto/rand"
 	_ "embed"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -195,27 +194,28 @@ func main() {
 	signal.Notify(sig, os.Interrupt)
 	go func() { <-sig; os.Exit(0) }()
 
-	next := filepath.Join(hostDir, "new.skb")
-	serving, err := false, errors.New("no trial")
+	var serving bool
+	var err error
+	trialOK := false
 	if argValue(args, "listen", "") != "" || argValue(args, "relay", "") != "" {
-		if env, rerr := os.ReadFile(next); rerr == nil && os.Remove(next) == nil {
+		env := keptHost("new.skb")
+		if os.Remove(filepath.Join(hostDir, "new.skb")) == nil && env != nil {
 			bootBlob = env
-			if v := hostVersion(env); v <= genesisVersion {
-				err = fmt.Errorf("v%d is not above the built-in v%d", v, genesisVersion)
-			} else if err = boot(); err == nil {
+			if err = boot(); err == nil {
 				serving, err = runMain()
 			}
-			if err != nil {
+			trialOK = err == nil
+			if !trialOK {
 				hostLog("reverted new.skb: " + err.Error())
 			} else if writeFileAtomic(filepath.Join(hostDir, "good.skb"), env, true) == nil {
 				hostLog(fmt.Sprintf("kept v%d as good.skb", hostVersion(env)))
 			}
 		}
 	}
-	if err != nil {
+	if !trialOK {
 		// Only a boot that fails passes good over: its operator flow failing is the
 		// operator's, and would only fail again.
-		if bootBlob = goodHost(); bootBlob != nil {
+		if bootBlob = keptHost("good.skb"); bootBlob != nil {
 			if err = boot(); err != nil {
 				hostLog("good.skb failed, so genesis boots: " + err.Error())
 			}
@@ -245,15 +245,15 @@ func runMain() (serving bool, err error) {
 	return serving, err
 }
 
-// goodHost is good.skb when it is newer than genesis, and otherwise nil. One for another
-// platform ABI fails at boot, and genesis boots instead.
-func goodHost() []byte {
-	env, err := os.ReadFile(filepath.Join(hostDir, "good.skb"))
+// keptHost is the host blob kept as name in hostDir when it is newer than genesis, and
+// otherwise nil. One for another platform ABI fails at boot.
+func keptHost(name string) []byte {
+	env, err := os.ReadFile(filepath.Join(hostDir, name))
 	if err != nil {
 		return nil
 	}
 	if v := hostVersion(env); v <= genesisVersion {
-		hostLog(fmt.Sprintf("ignored good.skb: v%d is not above the built-in v%d", v, genesisVersion))
+		hostLog(fmt.Sprintf("ignored %s: v%d is not above the built-in v%d", name, v, genesisVersion))
 		return nil
 	}
 	return env

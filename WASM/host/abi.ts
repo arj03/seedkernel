@@ -21,7 +21,7 @@ import type { Bytes, Maybe } from "./util.js";
 export const PLATFORM_ABI = 6;
 
 /** Where a node's store lives when `--dir` is omitted, on every target: the host's (cli.ts)
- *  and the native loader's host blobs beside it (native/main.go `dataDir`). */
+ *  and the native loader's host blobs beside it (native/main.go `hostDir`). */
 export const DEFAULT_DIR = "./data";
 
 /** Everything a loader installs: what the host script's entry reads, and the host's own

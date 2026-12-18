@@ -251,8 +251,8 @@ export class TransportHost {
   private inboundReadSlices = 0;
   private inboundReadBytes = 0;
   /** Pausable links that finished a read while the inbound budget was spent: each reads
-   *  again, oldest first, once there is room. */
-  private readonly starved = new Fifo<() => void>();
+   *  again, oldest first, once there is room. A link leaves when it closes (`channelClosed`). */
+  private readonly starved = new Map<LinkOutboundOwner, () => void>();
   private outboundSlices = 0;
   private outboundBytes = 0;
   /** The occupant's datagram sockets and their reads, replaced whole when it goes (`reset`). */
@@ -315,7 +315,11 @@ export class TransportHost {
   private releaseInboundRead(length: number): void {
     this.inboundReadSlices--;
     this.inboundReadBytes -= length;
-    while (this.starved.size > 0 && !this.inboundSpent()) this.starved.shift()!();
+    for (const [link, resume] of this.starved) {
+      if (this.inboundSpent()) break;
+      this.starved.delete(link);
+      resume();
+    }
   }
 
   private outboundFits(length: number): boolean {
@@ -586,7 +590,7 @@ export class TransportHost {
         if (!dispatchRead(next)) return; // in flight: its settle re-enters here
         releaseActive(); // nothing bound, or a synchronous failure
       }
-      if (channel.resume && this.inboundSpent()) this.starved.push(resume);
+      if (channel.resume && this.inboundSpent()) this.starved.set(link, resume);
       else resume();
     };
     // While paused, no read finishing resumes the socket. A read the platform had already
@@ -644,6 +648,7 @@ export class TransportHost {
     this.ending.delete(link);
     link.releaseAll();
     link.dropReads();
+    this.starved.delete(link);
     const report = (ret: Uint8Array) => {
       const reason = dec.decode(ret.subarray(1));
       if (ret.length > 0 && ret[0] > 0) this.logLinkDown(linkId, link.channel, reason);

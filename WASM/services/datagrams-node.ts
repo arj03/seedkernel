@@ -23,8 +23,8 @@ function bound(type: "udp4" | "udp6", bufferBytes: number, port: number): Promis
 
 let dualStack = true;
 
-/** Node's raw datagram sockets, and the release of every one still open. */
-export function nodeRawDatagrams(): RawDatagrams & { closeAll(): void } {
+/** Node's raw datagram sockets. */
+export function nodeRawDatagrams(): RawDatagrams {
   const sockets = new Map<number, { send(bytes: Uint8Array, port: number, host: string): void; close(): void }>();
   let seq = 0;
   return {
@@ -115,9 +115,5 @@ export function nodeRawDatagrams(): RawDatagrams & { closeAll(): void } {
     // IPv6 only while sockets are dual-stack.
     addresses: () => Object.values(networkInterfaces()).flat()
       .filter((a) => a !== undefined && (dualStack || a.family === "IPv4")).map((a) => a!.address).join("\n"),
-    closeAll() {
-      for (const s of sockets.values()) s.close();
-      sockets.clear();
-    },
   };
 }

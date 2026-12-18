@@ -1941,6 +1941,22 @@ await test("DRIVER BACKPRESSURE: a pausable socket past the inbound budget waits
     "both read again once there is room, the one that waited first");
 });
 
+// A link waiting for room that closes leaves the wait, or each one a peer opens and drops
+// while the budget is spent stays held until there is room.
+await test("DRIVER BACKPRESSURE: a socket that closes while it waits for room leaves the wait", async (keep) => {
+  const h = queuedReadDriver(keep);
+  await h.driver.start();
+  const channels = Array.from({ length: 9 }, () => h.factory.give(new OneReadChannel()));
+  await settle(0);
+  for (const c of channels) c.emit(new Uint8Array(MAX_INBOUND_HOLD_BYTES / 8));
+  h.pending.shift()();
+  await settle(0);
+  assert(h.driver.starved.size === 1, "the first socket waits for room");
+  h.driver.rawNet().close(1, false);
+  await settle(0);
+  assert(h.driver.starved.size === 0, "and a closed one waits no more");
+});
+
 // The occupant pauses a link's reads, and every read waits in the driver until it resumes.
 await test("DRIVER BACKPRESSURE: link/pause holds a link's reads until it resumes", async (keep) => {
   const h = queuedReadDriver(keep);

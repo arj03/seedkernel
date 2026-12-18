@@ -1132,7 +1132,8 @@ await test("a Node socket is dual-stack: it hears IPv4 and IPv6, and names each 
   raw.send(sendOf(a.id, "127.0.0.1", b.port, Uint8Array.of(4)));
   raw.send(sendOf(a.id, "::1", b.port, Uint8Array.of(6)));
   await until(() => heard.length === 2, 2000, "both datagrams");
-  raw.closeAll();
+  raw.close(a.id);
+  raw.close(b.id);
   assert(heard.sort().join(",") === "127.0.0.1 true 4,::1 true 6", `heard ${heard}`);
 });
 
@@ -1345,11 +1346,15 @@ await test("a node back at quic:// while its dead connection is still held is th
   const { node: B, port } = await quicListener();
   keep(B);
   const identity = generateKeyPair();
-  const raw = nodeRawDatagrams();
-  const A = await makeTransportHost({ identity, datagrams: raw });
+  // The sockets A binds, so the crash can drop them without A hearing of it.
+  const raw = nodeRawDatagrams(), bound = [];
+  const A = await makeTransportHost({
+    identity,
+    datagrams: { ...raw, bind: async (...a) => { const s = await raw.bind(...a); bound.push(s.id); return s; } },
+  });
   await A.addr(B.peerId, `quic://127.0.0.1:${port}`);
   await A.request(B.peerId, PROTO, Uint8Array.of(0));
-  raw.closeAll();
+  for (const id of bound) raw.close(id);
   A.shell.close();
   const A2 = keep(await makeTransportHost({ identity, datagrams: nodeRawDatagrams() }));
   await A2.addr(B.peerId, `quic://127.0.0.1:${port}`);
