@@ -58,7 +58,7 @@ const goFiles = readdirSync(resolve(repoDir, "native"))
 // ── report ───────────────────────────────────────────────────────────────────
 // Each pattern matches only the number, found by its row label or source path, so
 // rewording the prose around it cannot break a count.
-const row = (label, unit) => new RegExp(`(?<=^\\| \\*\\*${label}\\*\\* .*\\| )[\\d,]+(?= ${unit} \\|)`, "m");
+const row = (label, unit) => new RegExp(`(?<=^\\| \\*\\*${label}\\*\\* .*\\| )[\\d,]+(?=&nbsp;${unit} \\|)`, "m");
 const figures = [
   ["shared", row("Shared", "TS"), sum([...sharedSet])],
   ["per-target JS", row("JS", "TS"), sum(jsFiles)],
