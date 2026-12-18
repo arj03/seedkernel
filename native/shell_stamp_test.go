@@ -17,13 +17,12 @@ import (
 
 // ── is the artifact under test the tree beside it? ───────────────────────────
 //
-// host.skb, the genesis host blob, and loader.js, the loader script, are generated,
-// gitignored and never pruned, and everything this target runs goes through them: the
-// shared host TS, the transport bundle inside it, and the engine. So a checkout whose npm
-// build has not been re-run tests a program that is no longer in the repository, with
-// every suite green.
+// host.skb, the genesis host blob, is generated, gitignored and never pruned, and
+// everything this target runs goes through it: the shared host TS, the transport bundle
+// inside it, and the engine. So a checkout whose npm build has not been re-run tests a
+// program that is no longer in the repository, with every suite green.
 //
-// bundle-host.mjs stamps the sources each script was generated from into it
+// bundle-host.mjs stamps the sources the host script was generated from into it
 // (scripts/source-stamp.mjs); this re-hashes them. The file list comes from the artifact,
 // so it never goes out of step with the build, and every listed source is checked byte for
 // byte. The blob's engine must also be the checked-in qjs/qjs.wasm.
@@ -48,7 +47,7 @@ func requireFreshShell(tb testing.TB) {
 }
 
 // shellSourceDrift reports which stamped sources no longer hash to what they did when
-// host.skb and loader.js were built, or nil when both artifacts are current.
+// host.skb was built, or nil when it is current.
 func shellSourceDrift() error {
 	hostJS, engine, err := hostParts(genesisHost)
 	if err != nil {
@@ -57,10 +56,7 @@ func shellSourceDrift() error {
 	if disk, err := os.ReadFile(filepath.Join("qjs", "qjs.wasm")); err != nil || !bytes.Equal(disk, engine) {
 		return errors.New("host.skb carries another engine than qjs/qjs.wasm")
 	}
-	if err := stampDrift("host.skb", hostJS); err != nil {
-		return err
-	}
-	return stampDrift("loader.js", loaderScript)
+	return stampDrift("host.skb", hostJS)
 }
 
 // stampDrift checks one generated script's stamp against the sources beside it.

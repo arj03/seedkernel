@@ -21,8 +21,8 @@ export interface RawFiles {
    *  file whose name starts with `~`; a crash can leave that file behind. `durable` also
    *  flushes the file to disk before the rename and then, as best it can, the directory,
    *  so a power loss cannot undo the write; a failure past the rename does not throw, since
-   *  the file is in place. For the operator's files (the key, the freshness marks, the
-   *  loader's slots), where a lost write is a lost revocation or identity. The store's
+   *  the file is in place. For the operator's files (the key, the freshness marks, a
+   *  staged host blob), where a lost write is a lost revocation or identity. The store's
    *  blocks skip it, since a lost block is fetched again. */
   write(path: string, bytes: Uint8Array, durable?: boolean): void;
   /** Add bytes to the end of a file, creating it readable by this user alone when absent.

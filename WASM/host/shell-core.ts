@@ -16,7 +16,6 @@ import type { MlDsa65Signer } from "./pq.js";
 import { createRealmTimers, timerService, type RealmTimers } from "../services/timer.js";
 import { fsService, scopedFs, validatedFs, type Fs } from "../services/fs.js";
 import { linkService, TransportHost, type LinkBackend, type TransportHostOptions } from "../services/link.js";
-import { hostService, type HostStaging } from "../services/host.js";
 
 /** Neutral realm contracts exposed through the shell facade clients configure. */
 export type { Realm, RealmOptions, RealmFactory } from "./realm-queue.js";
@@ -134,8 +133,6 @@ export interface NodeServices {
    *  offers `link` and installs the transport at boot. The object is kept, so live
    *  accessors keep working. */
   transport?: TransportOptions;
-  /** The loader's host slots behind `host` (§12.9). */
-  host?: HostStaging;
 }
 
 /** This node's network (§12.6). */
@@ -357,7 +354,6 @@ export async function bootShell(opts: BootShellOptions): Promise<BootResult> {
   const linkHandlers = link && linkService(link);
   // One ML-DSA-65 key per node, derived on the first hybrid call from any slot.
   const hybridKey = lazyHybridKey(sodium, opts.identity);
-  const hostHandlers = offered.host && hostService(offered.host);
   /** Wire the `host.call` seam for one slot (guest-seam.ts): only the services its bundle
    *  declares. */
   const seamFor = (slot: AppSlot): HostCall => {
@@ -372,7 +368,6 @@ export async function bootShell(opts: BootShellOptions): Promise<BootResult> {
         timer: timerService(slot.timers),
         fs: slot.fsScope && fsService(slot.fsScope),
         link: linkHandlers,
-        host: hostHandlers,
       },
       // An app's calls arrive as kind 2 and its id, the label hashed, so the callee knows
       // they came from this node through its `services` claim, and from which app.

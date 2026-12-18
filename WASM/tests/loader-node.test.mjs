@@ -91,6 +91,11 @@ try {
   ok((await op("holder", Buffer.from([9]))).out.equals(Buffer.from([9])), "and a node starting there again replaces the stale one");
   again.child.kill();
   await again.exit;
+
+  // The Node loader keeps no host blobs: it updates with its package.
+  const staged = await spawnLoader(["--dir", join(work, "holder"), "--stage-host", join(work, "app.skb")], { cwd: work }).exit;
+  ok(staged.code !== 0 && /keeps no host blobs/.test(staged.err) && !existsSync(join(work, "holder.host")),
+    "--stage-host is refused, and nothing is kept");
 } finally {
   rmSync(work, { recursive: true, force: true });
 }

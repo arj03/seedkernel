@@ -21,7 +21,7 @@ export const DEFAULT_KEY = "./seedkernel.key";
 const FLAGS = new Set([
   "policy", "dir", "key", "listen", "peers", "relay", "relay-secret", "contact-secret",
   "bundle", "op", "app", "local-config", "revoke", "replaces",
-  "guest-timeout", "guest-memory", "transport", "transport-config",
+  "guest-timeout", "guest-memory", "transport", "transport-config", "stage-host",
 ]);
 /** The flags an `--op` to the node already serving `--dir` takes. */
 const CONTROL_FLAGS = new Set(["dir", "op", "app"]);
@@ -50,6 +50,9 @@ export interface CliHost extends CliFiles {
   standUp(cfg: NodeSetup): Promise<NodeRuntime>;
   /** The platform's local sockets, for the control endpoint; absent on a platform with none. */
   local?: LocalChannels;
+  /** Check a host blob as this host's successor and keep it for the next start (§12.9);
+   *  absent where the loader keeps no host blobs. */
+  stageHost?(blob: Uint8Array): void;
 }
 
 /** Whether the node is listening (so the caller keeps the process alive) and how to shut
@@ -170,6 +173,16 @@ export async function runCli(host: CliHost): Promise<CliResult> {
   const guestTimeout = wholeNumberFlag(args, "guest-timeout");
   const guestMemory = wholeNumberFlag(args, "guest-memory");
   const dir = args.get("dir") ?? DEFAULT_DIR;
+  // A host blob for the next start (§12.9): this host checks it, the loader keeps it.
+  const staged = args.get("stage-host");
+  if (staged !== undefined) {
+    const unread = [...args.keys()].filter((f) => f !== "stage-host" && f !== "dir");
+    if (!host.stageHost) throw new Error("--stage-host: this loader keeps no host blobs");
+    if (unread.length) throw new Error(`--stage-host takes only --dir, not --${unread.join(", --")}`);
+    host.stageHost(mustRead(host, staged, "--stage-host"));
+    host.log(`staged ${staged}: the node's next start with --listen or --relay tries it`);
+    return { serving: false, close: () => {} };
+  }
   const keyPath = args.get("key") ?? DEFAULT_KEY;
   const bundlePath = args.get("bundle");
   const op = args.get("op");

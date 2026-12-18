@@ -21,11 +21,8 @@ import { FilesFs, type RawFiles } from "../services/fs-files.js";
 import { DEFAULT_GUEST_DEADLINE_MS, DEFAULT_SCRATCH_SIZE, WASM_PAGE_BYTES } from "./wasm-limits.js";
 import { dec, enc, errMessage, u8 } from "./util.js";
 import { moduleShims, scratchModule } from "./pure-module.js";
-import { checkStagedHost, readHostBlob } from "./host-blob.js";
-import {
-  PLATFORM_ABI,
-  type EngineTable, type HostBridge, type PlatformNet, type PlatformUdp,
-} from "./abi.js";
+import { readHostBlob } from "./host-blob.js";
+import { type EngineTable, type HostBridge, type PlatformNet, type PlatformUdp } from "./abi.js";
 
 /** A loader's primitives, as the globals of abi.ts, less what only the script's entry
  *  reads. A page has no sockets of its own (platform-web.ts): its channels are the ones it
@@ -252,9 +249,7 @@ export function platformHost({ bridge, fs: files, net, udp }: Platform): Platfor
     : { engine: tableEngine(bridge), modules: engineModules(bridge) };
   /** The running host blob, which carries the realm engine, this host's crypto and its
    *  default transport. */
-  const hostEnv = u8(bridge.hostBlob());
-  const hostParts = readHostBlob(hostEnv);
-  const stageHost = bridge.stageHost;
+  const hostParts = readHostBlob(u8(bridge.hostBlob()));
   const sodium = engineSodium(engine, hostParts.sodium, hostParts.mldsa, (n) => u8(bridge.random(n)), bridge);
 
   const tcp = net && tcpChannels(net);
@@ -281,14 +276,6 @@ export function platformHost({ bridge, fs: files, net, udp }: Platform): Platfor
           bundle: cfg.transport.bundle ?? hostParts.transport,
           channels: cfg.transport.channels ?? channels(),
           datagrams: cfg.transport.datagrams ?? udp,
-        },
-        // The successor is this host's to vet, as an app bundle is; the loader only keeps
-        // it.
-        host: stageHost && {
-          stage: async (blob: Uint8Array) => {
-            checkStagedHost(sodium, hostEnv, PLATFORM_ABI, blob);
-            await stageHost(blob);
-          },
         },
       },
     });

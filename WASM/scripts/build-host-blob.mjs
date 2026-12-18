@@ -3,9 +3,9 @@
 // build/host.skb, which every loader carries as its genesis host.
 //
 // The author key is `--key <seed>` or host-author.key, generated on first build, so each
-// clone has its own host author. A loader that runs this blob accepts updates only from
+// clone has its own host author. A host that runs this blob stages updates only from
 // the same author. The version is package.json's `hostVersion`: raise it for a release a
-// running node should take, since loaders refuse a version at or below their floor.
+// running node should take, since a host stages none at or below its own.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";

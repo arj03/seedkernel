@@ -1,6 +1,6 @@
 // Node's whole-file primitives (services/fs-files.ts `SyncRawFiles`), and the `fs` store over
 // them (exported as `seedkernel-wasm/fs-node`). Synchronous, as every loader's files are:
-// the Node platform's, the operator's and the loader's slots included.
+// the Node platform's and the operator's.
 
 import { randomBytes } from "node:crypto";
 import { appendFileSync, closeSync, fstatSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statfsSync, statSync, unlinkSync, writeFileSync } from "node:fs";

@@ -18,10 +18,10 @@ import type { RawDatagrams } from "../services/datagrams.js";
 import type { Bytes, Maybe } from "./util.js";
 
 /** The ABI version a loader implements and the host script requires. */
-export const PLATFORM_ABI = 5;
+export const PLATFORM_ABI = 6;
 
 /** Where a node's store lives when `--dir` is omitted, on every target: the host's (cli.ts)
- *  and its loader's host slots beside it (slots.ts). */
+ *  and the native loader's host blobs beside it (native/main.go `dataDir`). */
 export const DEFAULT_DIR = "./data";
 
 /** Everything a loader installs: what the host script's entry reads, and the host's own
@@ -40,7 +40,7 @@ interface BridgeEntry {
   readonly abi: number;
   /** The first word of the console banner, which names the loader. */
   readonly banner: string;
-  /** Process arguments after the program name, as a JSON array. */
+  /** Process arguments after the program name, joined by NUL, which no argument holds. */
   argv(): string;
   /** One diagnostic line on stderr; stdout is the data channel. */
   log(line: string): void;
@@ -48,6 +48,10 @@ interface BridgeEntry {
   stdout(bytes: Uint8Array): void;
   /** Raw bytes from stdin, or empty when nothing was piped in. */
   stdin(): Bytes;
+  /** Keep a host blob, which the running host has checked (host-blob.ts
+   *  `checkStagedHost`), as the one the next serving start tries (§12.9). Absent where the
+   *  loader keeps no host blobs, so `--stage-host` is refused there. */
+  stageHost?(blob: Uint8Array): void;
 }
 
 interface BridgeProcess {
@@ -66,11 +70,6 @@ interface BridgeProcess {
   /** The running host blob (host-blob.ts), which carries the realm engine and the host's
    *  crypto. */
   hostBlob(): Bytes;
-  /** Keep a host blob, which the running host has checked (host-blob.ts
-   *  `checkStagedHost`), as the one to try next, under the operator's --host-updates; a
-   *  refusal throws its reason. Absent where there are no host slots (a page, a library
-   *  node), so the node offers no `host` (§12.1). */
-  stageHost?(blob: Uint8Array): Maybe<void>;
 }
 
 /** The platform's symmetric primitives, which the host's crypto passes on. */

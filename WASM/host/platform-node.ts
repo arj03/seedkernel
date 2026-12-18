@@ -54,26 +54,14 @@ function listenPrivate(server: Server, addr: string): Promise<void> {
   });
 }
 
-/** The process's own timer, which a loader's teardown of host timers never reaches. */
-const platformSetTimeout = globalThis.setTimeout;
-
-/** What a Node platform's owner supplies: the loader's part of the bridge. Left out, it is
- *  a library node's: no arguments, the package's own host blob, and no updates. */
-export interface NodePlatformOptions {
-  argv?(): string;
-  hostBlob?(): Uint8Array;
-  stageHost?(blob: Uint8Array): void;
-}
-
-/** A Node platform, and the release of everything a host holds through it: sockets,
- *  listeners, datagram sockets, modules and engines. */
-export function nodePlatform(o: NodePlatformOptions = {}): Required<Platform> & { teardown(): void } {
+/** A Node platform over the package's own host blob. `argv` is the operator's command line,
+ *  which a library node has none of. */
+export function nodePlatform(argv: string[] = []): Required<Platform> {
   // ── process, modules, engine ───────────────────────────────────────────────
-  const web = webBridge();
   const bridge: PlatformBridge = {
     abi: PLATFORM_ABI,
     banner: "seedkernel-shell",
-    argv: o.argv ?? (() => "[]"),
+    argv: () => argv.join("\0"),
     log: (line) => { console.error(line); },
     stdout: (bytes) => { process.stdout.write(bytes); },
     // Whatever was piped in, or empty. Reading fd 0 throws instead of blocking when stdin
@@ -81,11 +69,10 @@ export function nodePlatform(o: NodePlatformOptions = {}): Required<Platform> & 
     stdin: () => {
       try { return new Uint8Array(readFileSync(0)); } catch { return EMPTY; }
     },
-    ...web.bridge,
+    ...webBridge(),
     // OpenSSL, synchronously, rather than WebCrypto's promise per record.
     ...nodeSymmetric,
-    hostBlob: o.hostBlob ?? packageHostBlob,
-    stageHost: o.stageHost,
+    hostBlob: packageHostBlob,
   };
 
   // ── sockets ────────────────────────────────────────────────────────────────
@@ -173,24 +160,12 @@ export function nodePlatform(o: NodePlatformOptions = {}): Required<Platform> & 
       lingering.set(id, socket);
       socket.end();
       socket.resume();
-      platformSetTimeout(() => socket.destroy(), limits!.graceMs).unref();
+      setTimeout(() => socket.destroy(), limits!.graceMs).unref();
     },
     closeListeners() {
       for (const server of servers.splice(0)) server.close();
     },
   };
 
-  const udp = nodeRawDatagrams();
-  return {
-    bridge, fs: nodeRawFiles, net, udp,
-    teardown() {
-      for (const socket of [...sockets.values(), ...lingering.values()]) socket.destroy();
-      sockets.clear();
-      lingering.clear();
-      net.closeListeners();
-      udp.closeAll();
-      web.teardown();
-      limits = null;
-    },
-  };
+  return { bridge, fs: nodeRawFiles, net, udp: nodeRawDatagrams() };
 }

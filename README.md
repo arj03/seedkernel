@@ -44,7 +44,7 @@ There has been no external audit, and no cryptographer has reviewed the design (
 | Component | Role |
 | --- | --- |
 | **Host** | The runtime outside installed bundles: one signed host blob that a small fixed loader runs, natively or on Node, or that a page imports (§12.9). It verifies and admits bundles, builds their slots, confines execution, and routes calls. A bundle cannot verify its own admission or enforce its own confinement, so this is the host's job. |
-| ↳ **Host services** | What a confined app cannot obtain for itself, the `HOST_SERVICES` set (§12.1): `identity` (signing with the node's identity, Ed25519 or hybrid with ML-DSA-65), `fs` (storage), `timer` (the realm's wake), `link` (sockets) and `host` (staging a new host blob). They move raw bytes under opaque link ids and storage keys, protect the key, and enforce limits on the resources they hold. A guest reaches only the services its signed manifest declares. |
+| ↳ **Host services** | What a confined app cannot obtain for itself, the `HOST_SERVICES` set (§12.1): `identity` (signing with the node's identity, Ed25519 or hybrid with ML-DSA-65), `fs` (storage), `timer` (the realm's wake) and `link` (sockets). They move raw bytes under opaque link ids and storage keys, protect the key, and enforce limits on the resources they hold. A guest reaches only the services its signed manifest declares. |
 | **Bundle** | The unit of installation (§12.4) and the app itself: a manifest, a guest JS program, optional WASM modules, and hybrid author signatures over the whole set. The host checks policy (§12.5), builds a private slot, and atomically replaces its claims. |
 | ↳ **Guest** | The app's state and logic in a JS realm with no ambient authority (§12.2). Its interface is `host.call(name, …)` out and, in, an entrypoint per kind of caller: `onHost`, `onPeer` and `onApp`. Invocations are serialized per realm and bounded in heap, execution, and handoff time (§12.3). |
 | ↳ **Modules** | The app's private library of restartable WASM transforms (§4), called by bare name through its guest. They have **no host imports** and no I/O, and their names are private to the slot (§3). |
@@ -95,7 +95,7 @@ The transport holds sockets, session keys and plaintext, so it must be trusted w
 
 - **Three targets, one implementation.** Seedkernel runs in the browser, on Node or as a single native binary, with the same admission and confinement on each. Every target runs the same host blob and runs guests on the same QuickJS build, so nothing about the protocol is written twice ([one implementation, three targets](#one-implementation-three-targets)).
 - **The native node is one 5.3 MiB file.** A cgo-free, cross-compiled Go binary: a loader with a wasm engine, carrying the host blob it starts with. The wasm engine and the Go runtime are four fifths of it; the host blob, transport included, is 0.6 MiB gzipped (§10.2, [ARCHITECTURE §12.9](docs/ARCHITECTURE.md#129-loaders-and-the-host-blob)).
-- **The host updates itself, when the operator allows it.** An app can hand the host a newer host blob from the host author, fetched over the node's own network. The running host checks it as it checks an app bundle and hands it to the loader, which tries it once and commits it after a health window; one that fails first is dropped for the host it replaced (§12.9).
+- **The host updates in place, by its operator.** `--stage-host` has the running host check a newer host blob from the host author, as it checks an app bundle, and keeps it beside the data directory. The node's next serving start tries it and keeps it once its flow succeeds; one that fails first is dropped for the host it replaced, in the same process (§12.9).
 - **The engine is fast enough for real storage.** In seedstore's tested network configurations, transfer rate and latency dominated, not the engine ([seedstore's performance notes](https://github.com/arj03/seedstore/blob/main/docs/PERFORMANCE.md)).
 - **Code really does arrive only as a bundle.** [seedshell](https://github.com/arj03/seedshell)'s chat app installs its whole UI and logic at runtime, and [seedstore](https://github.com/arj03/seedstore)'s storage node is the host plus a signed bundle.
 
@@ -130,8 +130,8 @@ Browser:
 | Component | Size |
 |---|---|
 | **Web host blob** (`build/host-web.skb`): no script, since a page imports the host, and a 108 KiB transport without the UDP paths or `quic.wasm` | 1.02 MiB |
-| Host modules a page imports beside it, minified (`build-min`) | ~160 KiB |
-| **Total browser deployment** | **~1.18 MiB (~490 KiB gzipped)** |
+| Host modules a page imports beside it, minified (`build-min`) | ~151 KiB |
+| **Total browser deployment** | **~1.17 MiB (~490 KiB gzipped)** |
 
 ## One implementation, three targets
 
@@ -139,9 +139,9 @@ All three targets share bundle admission, policy and routing, and a networked no
 
 | Code | What | LOC |
 | --- | --- | --- |
-| **Shared** (all three targets) | bundle format and admission, resource limits, the module ABI, the host blob and its slots, the guest seam and realm queue, node assembly and claim routing, guest realms, the host's crypto, the host's side of the platform ABI, the host services (`identity`, `timer`, `fs`, `link`, `host`), the CLI and its control endpoint (Node and native) | 4,013 TS |
-| **JS** (browser + Node) | the Node platform and loader, the browser platform, the WebAssembly engine table, sockets, the `fs` backend, worker-backed modules, entry points | 1,260 TS |
-| **Native** (Go) | the loader: QuickJS embedding, the event loop, the engine table over wazero, raw net, fs and UDP | 1,849 Go |
+| **Shared** (all three targets) | bundle format and admission, resource limits, the module ABI, the host blob, the guest seam and realm queue, node assembly and claim routing, guest realms, the host's crypto, the host's side of the platform ABI, the host services (`identity`, `timer`, `fs`, `link`), the CLI and its control endpoint (Node and native) | 3,822 TS |
+| **JS** (browser + Node) | the Node platform and loader, the browser platform, the WebAssembly engine table, sockets, the `fs` backend, worker-backed modules, entry points | 1,170 TS |
+| **Native** (Go) | the loader: QuickJS embedding, the event loop, the engine table over wazero, raw net, fs and UDP | 1,797 Go |
 
 The transport bundle sits outside these totals: 3,070 lines of `transport/src/*.js` plus its private modules `ws.wasm`, `mlkem768.wasm` and `quic.wasm` (ngtcp2).
 
@@ -197,7 +197,7 @@ To read the spec as one document: `cat README.md docs/{ARCHITECTURE,BUNDLE,GUEST
 - **Slot**: an installed bundle's private code, state and storage, keyed by its app label (§3).
 - **Guest**: a bundle's JS program, confined in its own realm (§12.3).
 - **Module**: a bundle's private WASM transform, with no imports (§4).
-- **Host service**: what a guest can reach only through the host: `identity`, `fs`, `timer`, `link`, `host` (§12.1).
+- **Host service**: what a guest can reach only through the host: `identity`, `fs`, `timer`, `link` (§12.1).
 - **Claim**: a protocol id or service id a manifest says its app answers (§12.10).
 - **Transport**: the bundle holding `link`, the node's sockets; it runs the channel (§12.6).
 - **Link occupant**: the slot holding `link`, normally the transport.

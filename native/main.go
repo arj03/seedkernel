@@ -2,7 +2,7 @@
 // on QuickJS, over the platform ABI (WASM/host/abi.ts): the module table (§3), files,
 // sockets, entropy, and the engine table realms and the host's crypto run on (engine.go).
 // Everything a node does is in the blob, the checks on its successor included; the loader
-// keeps the slots it is staged in (hostslots.go). Pure Go, one static binary.
+// only chooses which blob boots (main). Pure Go, one static binary.
 package main
 
 import (
@@ -11,11 +11,14 @@ import (
 	"context"
 	crand "crypto/rand"
 	_ "embed"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
+	"strings"
 
 	"seedkernel/qjs"
 )
@@ -48,11 +51,18 @@ var (
 	uh  *udpHost
 
 	// bootBlob is the host blob boot runs, and the one running since: genesisHost, or the
-	// loader's choice.
+	// rule's choice (main).
 	bootBlob = genesisHost
-	// ldr is the loader script's realm (hostslots.go), stood up before any boot.
-	ldr *loader
+	// hostDir holds the host blobs this loader keeps, beside the host's --dir.
+	hostDir string
 )
+
+// abi is the platform ABI this binary implements (host/abi.ts PLATFORM_ABI). The host
+// script refuses a loader of another at load, so a mismatch fails every boot.
+const abi = 6
+
+// genesisVersion is genesisHost's version.
+var genesisVersion = hostVersion(genesisHost)
 
 // ───────────────────────── the realm and its primitives ─────────────────────────
 
@@ -107,29 +117,24 @@ func exposeBridge(qc *qjs.Context) {
 	b := qc.NewObject()
 
 	// The platform ABI this loader implements, which the host script checks first.
-	b.SetPropertyStr("abi", qc.NewInt32(int32(ldr.abi)))
+	b.SetPropertyStr("abi", qc.NewInt32(int32(abi)))
 	b.SetPropertyStr("banner", qc.NewString("seedkernel-native"))
 	// The operator's world (host/cli.ts): arguments and stdio; its files are `__fs`.
 	b.SetPropertyStr("argv", qc.Function(func(qc *qjs.Context, args []qjs.Value) (qjs.Value, error) {
-		// JSON, since an argument may contain any separator.
-		var j string
-		err := ldr.call(`JSON.stringify(__loader.hostArgs)`, func(v qjs.Value) { j = v.String() })
-		return qc.NewString(j), err
+		// Each behind a NUL, which no argument holds.
+		return qc.NewString(strings.Join(os.Args[1:], "\x00")), nil
 	}))
 	// The running host blob, which carries the realm engine and the host's crypto.
 	b.SetPropertyStr("hostBlob", qc.Function(func(qc *qjs.Context, args []qjs.Value) (qjs.Value, error) {
 		return qc.NewArrayBuffer(bootBlob), nil
 	}))
-	// Keep a host blob, which the running host checked, as the pending host (hostslots.go).
-	// When the loader boots it now, the loop stops after this turn.
+	// Keep a host blob, which the running host checked, as new.skb for the next serving
+	// start (main).
 	b.SetPropertyStr("stageHost", qc.Function(func(qc *qjs.Context, args []qjs.Value) (qjs.Value, error) {
-		env, err := args[0].Bytes()
-		if err != nil {
-			return qjs.Value{}, err
+		env, err := args[0].View()
+		if err == nil {
+			err = writeFileAtomic(filepath.Join(hostDir, "new.skb"), env, true)
 		}
-		var now bool
-		err = ldr.call(`__loader.stage(new Uint8Array(__a0))`, readBool(&now), env)
-		el.stopped = el.stopped || now
 		return qjs.Value{}, err
 	}))
 	installSymmetric(qc, b)
@@ -169,66 +174,107 @@ func exposeBridge(qc *qjs.Context) {
 
 // ───────────────────────── entry ─────────────────────────
 
-// main boots the loader's choice and runs its operator flow (host/cli.ts); Go only decides
-// whether to keep the loop running.
+// main boots the host the rule chooses and runs its operator flow (host/cli.ts), and while
+// it serves, its loop. The rule (§12.9): a start that serves (--listen or --relay) tries
+// new.skb, deleted first so a start that dies trying it reverts too. Once its flow succeeds
+// it is kept as good.skb; if it fails, the good host boots instead: good.skb when above
+// genesis, and genesis when not or when good.skb fails to boot. Genesis is the only floor:
+// §12.9 says why.
 func main() {
 	// One P by default: all engine work is on the loop goroutine, and extra Ps only add
 	// wakeups per message. GOMAXPROCS overrides.
 	if os.Getenv("GOMAXPROCS") == "" {
 		runtime.GOMAXPROCS(1)
 	}
-	// The loader script runs on the genesis blob's engine, which the host's realm then
-	// shares from the compile cache.
-	_, engine, err := hostParts(genesisHost)
-	if err == nil {
-		ldr, err = newLoader(engine, os.Args[1:])
+	args := os.Args[1:]
+	// The default is host/abi.ts DEFAULT_DIR.
+	hostDir = strings.TrimRight(argValue(args, "dir", "./data"), `/\`) + ".host"
+	// Owner-only from the first run, as the key is; one that exists is used as found.
+	os.MkdirAll(hostDir, 0o700)
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt)
+	go func() { <-sig; os.Exit(0) }()
+
+	next := filepath.Join(hostDir, "new.skb")
+	serving, err := false, errors.New("no trial")
+	if argValue(args, "listen", "") != "" || argValue(args, "relay", "") != "" {
+		if env, rerr := os.ReadFile(next); rerr == nil && os.Remove(next) == nil {
+			bootBlob = env
+			if v := hostVersion(env); v <= genesisVersion {
+				err = fmt.Errorf("v%d is not above the built-in v%d", v, genesisVersion)
+			} else if err = boot(); err == nil {
+				serving, err = runMain()
+			}
+			if err != nil {
+				hostLog("reverted new.skb: " + err.Error())
+			} else if writeFileAtomic(filepath.Join(hostDir, "good.skb"), env, true) == nil {
+				hostLog(fmt.Sprintf("kept v%d as good.skb", hostVersion(env)))
+			}
+		}
+	}
+	if err != nil {
+		// Only a boot that fails passes good over: its operator flow failing is the
+		// operator's, and would only fail again.
+		if bootBlob = goodHost(); bootBlob != nil {
+			if err = boot(); err != nil {
+				hostLog("good.skb failed, so genesis boots: " + err.Error())
+			}
+		}
+		if bootBlob == nil || err != nil {
+			bootBlob = genesisHost
+			err = boot()
+		}
+		if err == nil {
+			serving, err = runMain()
+		}
+	}
+	if err == nil && serving {
+		el.stopped = false
+		el.run()
+		err = el.err
 	}
 	if err != nil {
 		fatal("seedkernel", err)
 	}
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt)
-	go func() { <-sig; os.Exit(0) }()
-	for {
-		// A blob that is not bytes fails at boot, as a truncated one does.
-		if err := ldr.call(`__loader.choose()`, func(v qjs.Value) { bootBlob, _ = v.Bytes() }); err != nil {
-			fatal("host slots", err)
-		}
-		again, err := runHost()
-		if err != nil {
-			// A pending host that fails is dropped, and the committed one boots instead.
-			var pending bool
-			if ldr.call(`__loader.failed(__a0)`, readBool(&pending), err.Error()) == nil && pending {
-				continue
-			}
-			fatal("seedkernel", err)
-		}
-		if !again {
-			return
-		}
-	}
 }
 
-// runHost boots bootBlob and runs its operator flow, and while it serves, its loop. It
-// returns when the flow ends without serving, when a staged host asks to boot now (again),
-// or on a failure.
-func runHost() (again bool, err error) {
-	if err := boot(); err != nil {
-		return false, fmt.Errorf("boot: %w", err)
+// runMain runs the booted host's operator flow, which answers whether the node serves. No
+// watchdog: the steps that can hang carry their own deadlines.
+func runMain() (serving bool, err error) {
+	err = el.await("runMain()", func(v qjs.Value) { serving = v.Int32() != 0 })
+	return serving, err
+}
+
+// goodHost is good.skb when it is newer than genesis, and otherwise nil. One for another
+// platform ABI fails at boot, and genesis boots instead.
+func goodHost() []byte {
+	env, err := os.ReadFile(filepath.Join(hostDir, "good.skb"))
+	if err != nil {
+		return nil
 	}
-	// No watchdog: the steps that can hang carry their own deadlines.
-	var serving bool
-	if err := el.await("runMain()", readBool(&serving)); err != nil {
-		return false, err
+	if v := hostVersion(env); v <= genesisVersion {
+		hostLog(fmt.Sprintf("ignored good.skb: v%d is not above the built-in v%d", v, genesisVersion))
+		return nil
 	}
-	// A host staged meanwhile boots now; otherwise the loop runs while the node serves.
-	if err := ldr.call(`__loader.ended(__a0)`, readBool(&again), serving); err != nil || again || !serving {
-		return again, err
+	return env
+}
+
+// argValue is --name's value as host/cli.ts reads it (`--name value` or `--name=value`, the
+// last one winning), or v when it is not given.
+func argValue(args []string, name, v string) string {
+	for i, a := range args {
+		if a == "--"+name && i+1 < len(args) {
+			v = args[i+1]
+		} else if s, ok := strings.CutPrefix(a, "--"+name+"="); ok {
+			v = s
+		}
 	}
-	el.stopped = false
-	el.run()
-	// The loop stops for a failure, or for a host staged under "now".
-	return el.err == nil, el.err
+	return v
+}
+
+// hostLog is one line about the choice of host.
+func hostLog(line string) {
+	fmt.Fprintln(os.Stderr, "  host   "+line)
 }
 
 // fatal reports a failure and exits non-zero.

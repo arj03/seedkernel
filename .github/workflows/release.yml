@@ -5,10 +5,10 @@
 #
 #   cd WASM && npm run build:native
 #   git tag v0.1.0 && git push origin v0.1.0
-#   gh release create v0.1.0 --draft --verify-tag native/host.skb.gz native/loader.js
+#   gh release create v0.1.0 --draft --verify-tag native/host.skb.gz
 #   gh workflow run release.yml -f tag=v0.1.0
 #
-# The job cross-compiles every target from the tagged source around those two files,
+# The job cross-compiles every target from the tagged source around that file,
 # attaches the binaries and SHA256SUMS to the draft, and leaves it for review and publish.
 name: release
 
@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag of an existing draft release carrying host.skb.gz and loader.js"
+        description: "Tag of an existing draft release carrying host.skb.gz"
         required: true
 
 permissions:
@@ -38,8 +38,8 @@ jobs:
           go-version-file: native/go.mod
           cache-dependency-path: native/go.sum
 
-      - name: Fetch the signed host blob and loader script
-        run: gh release download "$TAG" -p host.skb.gz -p loader.js -D native
+      - name: Fetch the signed host blob
+        run: gh release download "$TAG" -p host.skb.gz -D native
 
       - name: Build
         working-directory: native

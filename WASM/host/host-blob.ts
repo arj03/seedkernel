@@ -9,10 +9,10 @@
 //   transport  the signed transport bundle a node boots with (§12.6): build/transport.skb,
 //              or in the web blob build/transport-web.skb, which has no QUIC module
 //
-// The running host checks a blob before it hands it to the loader (`checkStagedHost`), with
-// its own crypto, as it checks an app bundle. A loader holds no crypto: it reads the layout
-// (`readHostBlob`) of what is in its slots, which only a host put there. The native loader
-// reads the same layout in Go (native/hostblob.go).
+// `--stage-host` checks a blob with the running host's crypto (`checkStagedHost`), as an app
+// bundle is checked, before the loader keeps it. A loader holds no crypto: it reads the
+// layout of the blobs it keeps and trusts them as it trusts its own binary. The native
+// loader reads the same layout in Go (native/hostblob.go).
 
 import { DOMAIN_HOST } from "./domains.js";
 import { dec, isRecord, toHex } from "./util.js";
@@ -69,8 +69,7 @@ export function verifyHostBlob(crypto: ManifestVerifier, env: Uint8Array): HostB
 }
 
 /** Whether the running host (`running`, its own blob) may stage `env` as its successor:
- *  signed by the same author, for this loader's ABI, and newer than itself. A loader boots
- *  nothing at or below its committed host, which is never newer than the running one. */
+ *  signed by the same author, for this loader's ABI, and newer than itself. */
 export function checkStagedHost(crypto: ManifestVerifier, running: Uint8Array, abi: number, env: Uint8Array): void {
   const self = verifyHostBlob(crypto, running);
   const h = verifyHostBlob(crypto, env);

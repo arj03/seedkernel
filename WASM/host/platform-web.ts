@@ -3,15 +3,14 @@
 // platform (platform-node.ts) shares with the browser's; `browserPlatform` is the browser's
 // whole platform, which a page stands its host up on: `platformHost(browserPlatform(...))`.
 //
-// A page has no slots. The origin that serves it is its trust root, so it runs the host
-// modules and blob it is served and takes no updates. It imports the host rather than
+// A page keeps no host blobs. The origin that serves it is its trust root, so it runs the
+// host modules and blob it is served and takes no updates. It imports the host rather than
 // evaluating the blob's script, so it is served build/host-web.skb, the blob without one.
 // It has no TCP or UDP sockets: it stands its node up through the host's `standUp`
 // (platform.ts) with its own channels (WebSocket, WebRTC).
 
 import { ModuleTable } from "./module-table.js";
 import { memoryRawFiles } from "../services/fs-memory.js";
-import type { PureModules } from "./bundle.js";
 import type { EngineImports, EngineInstance } from "./engine-realm.js";
 import type { RawFiles } from "../services/fs-files.js";
 import type { Platform } from "./platform.js";
@@ -121,29 +120,15 @@ export const webSymmetric: Pick<HostBridge, "aesGcmSeal" | "aesGcmOpen"> = {
 /** The bridge members the Node and browser platforms share. */
 export type WebBridge = Pick<HostBridge, "random" | "aesGcmSeal" | "aesGcmOpen"> & WholeEngine;
 
-/** Entropy, private modules in workers and the engine over WebAssembly, and the release of
- *  every module they hold. */
-export function webBridge(): { bridge: WebBridge; teardown(): void } {
+/** Entropy, private modules in workers and the engine over WebAssembly. */
+export function webBridge(): WebBridge {
   const moduleTable = new ModuleTable();
-  const built = new Set<PureModules>();
   return {
-    bridge: {
-      random: randomBytes,
-      ...webSymmetric,
-      // Each module in a worker of its own (module-table.ts), the only way V8 stops a call.
-      modules: {
-        async build(mods) {
-          const m = await moduleTable.build(mods);
-          built.add(m);
-          return { call: m.call, dispose() { built.delete(m); m.dispose(); } };
-        },
-      },
-      engine: syncWebEngine,
-    },
-    teardown() {
-      for (const m of built) m.dispose();
-      built.clear();
-    },
+    random: randomBytes,
+    ...webSymmetric,
+    // Each module in a worker of its own (module-table.ts), the only way V8 stops a call.
+    modules: { build: (mods) => moduleTable.build(mods) },
+    engine: syncWebEngine,
   };
 }
 
@@ -160,7 +145,7 @@ export interface BrowserPlatformOptions {
 export function browserPlatform(o: BrowserPlatformOptions): Platform {
   return {
     bridge: {
-      ...webBridge().bridge,
+      ...webBridge(),
       hostBlob: () => o.hostBlob,
     },
     fs: o.files ?? memoryRawFiles(),

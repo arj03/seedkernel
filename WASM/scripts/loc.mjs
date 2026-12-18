@@ -1,6 +1,6 @@
 // Computes the README's LOC figures ("one implementation, three targets"): `npm run loc`
 // exits 1 on drift, and `--write` updates the README. Counts non-test sources, without
-// blank or comment lines. Every set is derived, the shared one from the scripts that build
+// blank or comment lines. Every set is derived, the shared one from the script that builds
 // it, so a new file is counted without touching this script.
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -39,9 +39,8 @@ const fmt = (n) => n.toLocaleString("en-US");
 // ── the shared set, from the build script that defines it ────────────────────
 const pkg = JSON.parse(readFileSync(resolve(wasmDir, "package.json"), "utf8"));
 const sharedSet = new Set(
-  // Sources sit under build/<dir>/; each script's first path is its output, build/host.js
-  // or build/loader.js. The loader script is shared too: both loaders run it.
-  ([pkg.scripts["build:host-script"], pkg.scripts["build:loader-script"]].join(" ").match(/build\/[^\s/]+\/\S+\.js/g) ?? [])
+  // Sources sit under build/<dir>/; the script's first path is its output, build/host.js.
+  (pkg.scripts["build:host-script"].match(/build\/[^\s/]+\/\S+\.js/g) ?? [])
     .map((p) => "WASM/" + p.replace(/^build\//, "").replace(/\.js$/, ".ts")));
 
 /** Per-target JS: every non-test TS under services/ and host/ that the shared bundle does

@@ -128,9 +128,8 @@ Every field but `sodium` and `identity` has a default, so you state only what yo
 
 - **`fs: backend`**: storage, each app scoped to its label over the backend (`MemoryFs`, `NodeFs`, or any `Fs`).
 - **`transport: { … }`**: the network. `bootShell` installs the transport bundle at boot, with revocation and freshness enforced, passes `transport.config` as its `LOCAL`, and starts listeners. The options carry the socket adapter (`channels`), listeners, the `bundle` (a platform's `standUp` defaults to its blob's, and `transportBundleBytes()` gives it on Node), the `config`, and optionally `datagrams` for UDP paths. Without it, `BootResult.transport` is `null` and the node has no network.
-- **`host: staging`**: the loader's host slots, for self-update (§12.9).
 
-A relay is `{ transport }`, a node with no network `{ fs }`. `bootNodeShell` and the CLI always offer `fs` on their data directory and `host`.
+A relay is `{ transport }`, a node with no network `{ fs }`. `bootNodeShell` and the CLI always offer `fs` on their data directory.
 
 **Pinning claim owners is yours.** Protocol claims decide which app receives decrypted peer input, and service claims which app receives local call arguments (§14); a JSON policy reserves no names. Compose an owner check onto your predicate:
 
@@ -211,19 +210,19 @@ seedkernel --policy ./allowed-keys.json --dir ./data --key ./node.key \
      [--relay ws://<key>.<secret>@host:port [--relay-secret ./relay.secret]] \
      [--revoke <author hex,…>] [--replaces <app>] \
      [--op name [--app name] < argument > response] \
-     [--guest-timeout <ms>] [--guest-memory <MiB>] \
-     [--host ./host.skb] [--host-updates off|next|now]
+     [--guest-timeout <ms>] [--guest-memory <MiB>]
+seedkernel --stage-host ./host.skb [--dir ./data]
 ```
 
 - **`--policy`** is `{ "authors": ["<64 hex author id>", …] }`. Without it, every install is refused, a replacement transport included; the boot's transport still runs. Malformed ids, unknown keys and bad JSON fail boot.
-- **`--dir`** (default `./data`) is the data directory; **`--key`** (default `./seedkernel.key`) the 32-byte master seed, created on first run with owner-only permissions.
+- **`--dir`** (default `./data`) is the data directory; **`--key`** (default `./seedkernel.key`) the 32-byte master seed. The key and `<dir>.host/`, where the native binary keeps the host blobs it boots unchecked, are created on first run with owner-only permissions, and one that already exists is used as found. So keep both in a directory only the node's user can write: another user who creates either first owns the node.
 - **`--listen [label=][tcp://|udp://]host:port,…`** binds one listener per entry, labelled with its kind when unnamed; IPv6 goes in brackets. The label reaches the transport unread, which reads `ws` as WebSocket and a `udp` listener labelled `quic` as a QUIC listener (`--listen quic=udp://:7000`).
 - **`--transport`** boots a transport bundle from disk instead of the built-in one; a relay node runs seedrelay's this way. **`--transport-config`** is a JSON object that becomes the transport's `LOCAL`.
 - **`--peers`**, **`--contact-secret`**, **`--relay`**, **`--relay-secret`** go to the transport unread, so a replacement transport can spell addresses and secrets its own way; the shell refuses only a `wss://` destination, which no console socket reaches. Secrets are given as file names, never on the command line, because an argument is visible in `ps` and shell history. With `--peers`, the CLI waits for the cohort; with `--relay`, it registers there and reports whether that took.
 - **`--revoke`** writes off authors and uninstalls what they installed. **`--replaces`** hands the label it names to the `--bundle` installed now, when another author owns it: a new author for an app, or a revoked author's successor key (§12.5).
 - **`--op name`** invokes the `--bundle` just loaded: stdin is the argument, stdout the response, logs go to stderr. One flag with stdin and stdout, because an op travels inside the bytes `onHost` receives and a flag per operation would have to know each app's argument shape.
 - **`--guest-timeout`** (`0` means no deadline) and **`--guest-memory`** set the node's guest limits.
-- **`--host`** boots a specific host blob, unchecked, by the operator's explicit choice; **`--host-updates`** (`off` by default, `next`, `now`) allows the running host to stage its successor (§12.9). A staged host is committed once it has served for 30 s; stopping the node before then drops it for the host it replaced. Both flags are the loader's; the host never sees them.
+- **`--stage-host`** has the running host check a host blob as its successor, from its own author and above its own version, and keeps it for the next start of the node on `--dir` with `--listen` or `--relay`, which tries it once and keeps it once its flow succeeds (§12.9). It takes no other flag, and the native binary alone keeps host blobs: the Node loader updates with its package.
 
 Networking is enabled only by `--listen`, `--peers` or `--relay`; the transport flags are refused without one of them.
 
