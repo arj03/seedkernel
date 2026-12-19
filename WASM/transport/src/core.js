@@ -408,13 +408,13 @@ class Core {
     if (e && e.data && e.data.closed) direct.drop(e);
   }
 
-  /** The transport's own message from a peer (router.js `KIND_CTL`): a retire closes a
-   *  relayed link once a direct one routes, and otherwise leaves it to the idle clock, and
-   *  the rest are direct.js's signals. */
+  /** The transport's own message from a peer (router.js `KIND_CTL`): a retire closes a link
+   *  once another routes, and otherwise leaves it to the idle clock, and the rest are
+   *  direct.js's signals. */
   onControl(peerId, frame, link) {
     const tag = frame[1];
     if (tag !== CTL_RETIRE) direct.receive(peerId, tag, frame.subarray(2));
-    else if (link.relayed && router.hasDirect(peerId)) link.close();
+    else if (router.replaced(peerId, link)) link.close();
   }
 
   /** A link leaving routing, as soon as it closes, not once its teardown has run. */

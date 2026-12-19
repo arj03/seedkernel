@@ -1097,6 +1097,32 @@ await test("TIE-BREAK: records a losing dial sent behind msg3 are read, not drop
   assert((await aUp(st)) && (await bUp(st)), "both ends must stay linked over the winner");
 });
 
+await test("TIE-BREAK: records the far end sent on a losing dial are read, not dropped", async (keep) => {
+  // The far end routes over the dial it accepted until its own, which wins, is up. What it
+  // sent meanwhile may reach the loser's dialer after that has seen the winner.
+  let [ia, ib] = [generateKeyPair(), generateKeyPair()];
+  if (Buffer.compare(Buffer.from(ia.publicKey), Buffer.from(ib.publicKey)) < 0) [ia, ib] = [ib, ia];
+  const losing = wirePair({ stream: true });
+  const st = keep(await linked(losing, { identity: ia }, { identity: ib }));
+  await until(async () => (await aUp(st)) && (await bUp(st)), 4000, "A's dial");
+  const winning = wirePair({ stream: true, addrA: "10.0.0.3", addrB: "10.0.0.4" });
+  winning[1].hold(); // A's msg2
+  await openPair(st.B, st.A, winning); // B dials A, and wins once it is up
+  await until(() => winning[1].held.length > 0, 4000, "A's msg2");
+  losing[1].hold(); // what B sends on the loser
+  const answer = st.B.request(st.A.peerId, PROTO, Uint8Array.of(1, 2, 3), 2000).then((r) => r, () => null);
+  await until(() => losing[1].held.length > 0, 4000, "B's request on the loser");
+  losing[0].hold(); // and what A says of the loser once it sees the winner
+  winning[1].flush();
+  await until(() => losing[0].held.length > 0, 4000, "A to leave the loser");
+  losing[1].flush();
+  const got = await answer;
+  losing[0].flush();
+  assert(got !== null && got.length === 3 && got[2] === 3, "the request sent on the losing link must be answered");
+  await until(async () => losing[0].dead, 4000, "the losing dial closed");
+  assert((await aUp(st)) && (await bUp(st)), "both ends must stay linked over the winner");
+});
+
 await test("SUBKEYS: one master seed, one derived identity, deterministic", async () => {
   const { deriveNodeKey } = await import("../build/host/subkeys.js");
   const master = new Uint8Array(32).fill(5);

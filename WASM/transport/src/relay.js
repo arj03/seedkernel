@@ -254,8 +254,9 @@ class Relays {
 
   /** Call `peer` through the relay at `addr`: `{linkId, stream, dest}` of our end of the
    *  splice, link id 0 when there is none. The call is on the wire before the splice
-   *  socket is opened: the relay refuses a socket whose ticket it has not heard, which is
-   *  also how a call to a key it cannot reach fails without waiting. */
+   *  socket is opened: the relay holds a socket whose call it has not heard only briefly.
+   *  It refuses at once the socket of a call to a key it cannot reach, so that call fails
+   *  without waiting. */
   async call(peer, addr) {
     const c = await this.conn(addr);
     if (!c || !(await c.ready())) return { linkId: 0 };

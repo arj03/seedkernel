@@ -690,7 +690,8 @@ class Link {
       this.sendKey = this.recvKey = null;
     }
     this.onAuth(this.peerId, this);
-    // The tie-break may have closed this link, handing its queue to the winner.
+    // What took the link may have closed it. One that lost the tie-break has handed its
+    // queue to the winner.
     if (this.closed) return;
     for (const frame of this.takeQueued()) {
       this.outboundQueuedSlices++;

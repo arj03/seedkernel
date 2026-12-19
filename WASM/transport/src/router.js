@@ -96,11 +96,21 @@ class Router {
     return true;
   }
 
-  /** Only the end that dialed a losing link closes it. Records may already be in flight on
-   *  it, so the accepting end keeps it out of routing and reads until the goodbye. */
+  /** A link that lost the tie-break leaves routing at both ends, and each reads it on, as
+   *  the other may have sent on it before it saw the winner. The end that dialed it hands
+   *  what it still queued to the winner and asks the other to close it, which that does
+   *  behind the last record it sent (core.js `onControl`). */
   retire(pool, loser) {
-    if (loser.weDialed) loser.close();
-    else pool.held.push(loser);
+    pool.held.push(loser);
+    if (!loser.weDialed) return;
+    for (const frame of loser.takeQueued()) reqres.sentOn(frame, core.place(loser.peerId, frame));
+    loser.send(Uint8Array.of(KIND_CTL, CTL_RETIRE));
+  }
+
+  /** Whether this end sends to `peerId` on another link than `link`. */
+  replaced(peerId, link) {
+    const pool = this.pools.get(peerId);
+    return !!pool && pool.links.length > 0 && pool.links[0] !== link;
   }
 
   /** A direct link to `peerId` has authenticated at this end, the second end to see it:
