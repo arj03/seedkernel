@@ -1192,6 +1192,67 @@ async function testOutOfMemoryFailsTheWaiter() {
   console.log("  OK\n");
 }
 
+/** An answer the heap cannot take rejects the guest's call, which can catch it, rather than
+ *  leave it parked with whatever waits on it. */
+async function testAnswerPastTheHeapRejects() {
+  console.log("Test: an answer the realm's heap has no room for rejects its call (§12.3)");
+
+  const realm = await hostRealm({
+    source: `async function onHost(tag) {
+      const held = new Uint8Array(10 << 20);
+      try { await host.call("big", tag); } catch (e) { return Uint8Array.of(/out of memory/.test(e.message) ? 1 : 2, held[0]); }
+      return Uint8Array.of(3);
+    }`,
+    memoryLimitBytes: 16 << 20,
+    hostCall: () => sleep(0).then(() => new Uint8Array(10 << 20)),
+  });
+  try {
+    const r = await realm.call(Uint8Array.of(1)).then((b) => b[0], (err) => err.message);
+    assertEqual(r, 1, "the guest catches why its call failed");
+  } finally {
+    realm.dispose();
+  }
+
+  console.log("  OK\n");
+}
+
+// ─── Test: a host event waits out the queue ─────────────────────────────────────────
+//
+// Nothing sends a socket's read, its close or a wake again, so one that expired in the queue
+// would break its link or stop the guest's timers for good. A call somebody waits on
+// (`undefined`: the realm's own ceiling) still expires there.
+async function testHostEventsNeverExpireInTheQueue() {
+  console.log("Test: a host event never expires in the realm's queue, and is bounded once it is entered (§12.3)");
+
+  const realm = await hostRealm({
+    source: `async function onHost(tag) {
+      if (tag[0] < 9) await host.call("wait", tag);
+      if (tag[0] === 8) await new Promise(() => {});
+      return tag;
+    }`,
+    deadlineMs: 150,
+    ownTurns: true,
+    hostCall: (_name, tag) => sleep(100).then(() => tag),
+  });
+  const outcome = (call) => call.then((b) => b[0], (err) => err.message);
+  try {
+    const [a, b, event, call] = [realm.call(Uint8Array.of(1), Infinity), realm.call(Uint8Array.of(2), Infinity),
+      realm.call(Uint8Array.of(9), Infinity), realm.call(Uint8Array.of(9))].map(outcome);
+    assertEqual(await a, 1, "the first event");
+    assertEqual(await b, 2, "one entered after the realm's whole ceiling has a ceiling of its own");
+    assertEqual(await event, 9, "an event queued past the ceiling is still delivered");
+    assert(/deadline/.test(await call), "a call somebody waits on expires in the queue");
+    const start = performance.now();
+    assert(/deadline/.test(await outcome(realm.call(Uint8Array.of(8), Infinity))), "an event never answered ends at the ceiling");
+    assert(performance.now() - start < 1000, "which frees the realm");
+    assertEqual(await outcome(realm.call(Uint8Array.of(9), Infinity)), 9, "for the next");
+  } finally {
+    realm.dispose();
+  }
+
+  console.log("  OK\n");
+}
+
 async function testOwnTurnsResumeAsNewTurns() {
   console.log("Test: an ownTurns realm resumes a host call that outlived its answered invocation as a new turn (§12.3)");
 
@@ -1363,6 +1424,8 @@ await testPreviousAbiRefused();
 await testSafeRealmConcurrency();
 await testDeferredKeepsItsDeadline();
 await testOutOfMemoryFailsTheWaiter();
+await testAnswerPastTheHeapRejects();
+await testHostEventsNeverExpireInTheQueue();
 await testOwnTurnsResumeAsNewTurns();
 await testOwnTurnsAnswerChainKeepsFreshTurns();
 await testOwnTurnsUnansweredKeepsItsDeadline();

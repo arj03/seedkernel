@@ -379,6 +379,41 @@ await test("one peer's pipeline cannot spend the host calls every other link nee
   assert(echoed.length === 1 && echoed[0] === 3, "an answered delivery must give its room back");
 });
 
+await test("a read full of tiny records holds the realm for a few of them at a time", async () => {
+  // A peer can fill one read with thousands of records, and nothing else on the node ran
+  // until the last was decoded. The read is handed over whole, as a socket would, and the
+  // host's own op, queued behind it, must not wait for all of it.
+  const factory = new InjectedChannels(), dialer = new InjectedChannels();
+  let opens = 0;
+  const s = keep(await makeTransportHost({
+    channels: factory, app: false, onHostCall: (name) => { if (name === "crypto/aes256gcm/open") opens++; },
+  }));
+  const peer = keep(await makeTransportHost({ channels: dialer }));
+  // Two ends of a byte stream; `held` gathers what the peer writes into one read.
+  const end = () => ({ stream: true, remoteAddr: "10.30.0.1", data: null, cls: null, buffered: () => 0, close() {},
+    onData(cb) { this.data = cb; }, onClose(cb) { this.cls = cb; } });
+  const near = end(), far = end();
+  let held = null;
+  far.send = (b) => { const c = Uint8Array.from(b); if (held) held.push(c); else queueMicrotask(() => near.data(c)); };
+  near.send = (b) => { const c = Uint8Array.from(b); queueMicrotask(() => far.data(c)); };
+  factory.give(near, { listener: "tcp" });
+  await dialer.dial(peer, s.peerId, far);
+  await until(async () => (await linkedPeers(s)).length === 1 && (await linkedPeers(peer)).length === 1, 4000, "the link");
+  const N = 1000;
+  held = [];
+  for (let i = 0; i < N; i++) await peer.sendNoReplyAsHost(s.peerId, PROTO, Uint8Array.of(1));
+  const read = Buffer.concat(held);
+  opens = 0;
+  near.data(new Uint8Array(read));
+  await linkedPeers(s);
+  const first = opens;
+  near.cls(); // the socket goes with most of the read still to decode
+  await until(() => opens === N, 4000, "every record");
+  note(`${first} of ${N} records opened before the host's own op was answered`);
+  assert(first > 0 && first <= 64, `the host's op waited for ${first} records of ${N}`);
+  await until(async () => (await linkedPeers(s)).length === 0, 1000, "the close, behind the read");
+});
+
 await test("an unverified connection is dropped on the SHORT deadline", async () => {
   // A stranger holds a slot for the unverified deadline, not the full handshake one.
   // Measured, not copied, since the constants live in the transport bundle.

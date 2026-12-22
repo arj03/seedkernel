@@ -234,7 +234,7 @@ export async function bootShell(opts: BootShellOptions): Promise<BootResult> {
         // A host event under the host's caller id. There is no caller to reject to, so an
         // error is logged. The promise is returned because it gates the next wake
         // (services/timer.ts).
-        (input, causalClock) => slot.realm!.call(input, undefined, causalClock).catch((err: unknown) => {
+        (input, causalClock) => slot.realm!.call(input, Infinity, causalClock).catch((err: unknown) => {
           console.error(`[shell] guest error in timer: ${errMessage(err)}`);
         }),
         deadlineMs,
@@ -464,7 +464,7 @@ export async function bootShell(opts: BootShellOptions): Promise<BootResult> {
     // incoming guest redials from its own config (§12.10).
     const linkHolder = table.occupant("link");
     if (linkHolder === slot) {
-      netHost?.activate((input) => slot.realm!.call(input));
+      netHost?.activate((input) => slot.realm!.call(input, Infinity));
     } else if (!linkHolder) {
       netHost?.release();
     }

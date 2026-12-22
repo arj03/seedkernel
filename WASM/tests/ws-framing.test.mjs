@@ -223,7 +223,10 @@ async function run() {
     const cont = async (body, fin) => withFin(await client.frame(WS.WS_OP_CONT, body), fin);
     const empty = await cont(new Uint8Array(0), false), tiny = await cont(payload(1, 5), false);
     const start = withFin(await client.frame(WS.WS_OP_BINARY, payload(3)), false);
-    const r = await framer.push(concat([start, ...Array(2000).fill(empty), ...Array(2000).fill(tiny)]), (p) => delivered.push(p));
+    const before = moduleCalls;
+    let r = await framer.push(concat([start, ...Array(2000).fill(empty), ...Array(2000).fill(tiny)]), (p) => delivered.push(p));
+    ok(r === true && framer.more && moduleCalls - before === 64, `one push reads 64 frames of 4,001 and says there are more (${moduleCalls - before})`);
+    while (framer.more) r = await framer.push(new Uint8Array(0), (p) => delivered.push(p));
     ok(r === true && framer.frags.list.length === 1 && framer.frags.bytes === 2003,
       `4,000 empty and one-byte fragments are held as one piece, got ${framer.frags.list.length}`);
     await framer.push(await cont(payload(2, 7), true), (p) => delivered.push(p));

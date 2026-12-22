@@ -78,7 +78,6 @@ class RelayConn {
     this.registered = false;
     this.upSince = Infinity;   // when it registered
     this.gone = false;
-    this.waiters = [];         // settle(bool) once registered or gone
   }
 
   /** Dial it. False when there is no route. */
@@ -102,11 +101,14 @@ class RelayConn {
     return true;
   }
 
-  /** Resolves true once registered, false if the link goes first. */
-  ready() {
-    if (this.registered) return Promise.resolve(true);
-    if (this.gone) return Promise.resolve(false);
-    return new Promise((settle) => this.waiters.push(settle));
+  /** Resolves true once registered, false if the link goes first. A relay that takes longer
+   *  than a handshake may to say so loses the link, or every dial through it would wait. */
+  async ready() {
+    const d = Promise.withResolvers(), due = dueIn(handshakeTimeoutMs || Infinity);
+    core.readyWaiters.push({ check: () => this.registered || this.gone, d, due, answer: () => this.registered });
+    core.checkReady();
+    if (!(await d.promise) && this.link) this.link.abort();
+    return this.registered;
   }
 
   /** Resolves true once the record is on the wire, false when it was not. */
@@ -122,7 +124,7 @@ class RelayConn {
       this.registered = true;
       this.upSince = now();
       statusChanged();
-      for (const settle of this.waiters.splice(0)) settle(true);
+      core.checkReady();
     } else if (!this.registered || relays.homeConn() !== this) {
       // Calls and tells are taken on the home relay alone, once registered there: a relay
       // this node only calls through has no reason to send either.
@@ -138,13 +140,14 @@ class RelayConn {
   // The link's events, as `linksById` hands them on.
   onWire(bytes) { return this.link.onWire(bytes); }
   onChannelClosed() { this.link.onChannelClosed(); }
+  get unread() { return this.link.unread; }
   onWake(t) { return this.link.onWake(t); }
   get closeReason() { return REASON_NONE; } // a relay is not a peer: nothing to print
 
   onLinkClosed() {
     if (this.gone) return;
     this.gone = true;
-    for (const settle of this.waiters.splice(0)) settle(false);
+    core.checkReady();
     relays.onGone(this);
   }
 }

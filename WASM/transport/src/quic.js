@@ -28,6 +28,10 @@ const MAX_HS = 4;
  *  host fails a socket whose backlog passes its cap (net-limits.ts
  *  `MAX_OUTBOUND_QUEUE_BYTES`). */
 const MAX_BUFFERED = 16 * 1024 * 1024;
+/** The same over every path, which hold it in this realm's one heap: past it the path
+ *  holding the most closes, as in quic.c's heap (`grab`). Half the heap a realm has by
+ *  default, so the rest of the transport has room whatever its peers stop reading. */
+const MAX_ALL_BUFFERED = 2 * MAX_BUFFERED;
 /** How long a graceful close waits for what was written to be acked. */
 const LINGER_MS = 10_000;
 
@@ -36,8 +40,13 @@ let nextQuicId = 1;
 
 /** One UDP path's connection, and the channel its link runs on (ake.js `Link`). */
 class QuicPath {
+  /** The paths not yet gone, and what they all hold unsent. */
+  static live = new Set();
+  static held = 0;
+
   /** `onGone` runs once when the connection stops, however it does. */
   constructor(onGone) {
+    QuicPath.live.add(this);
     this.id = nextQuicId++;
     this.onGone = onGone;
     this.opened = null;
@@ -126,13 +135,26 @@ class QuicPath {
 
   /** `bytes`, then `tail` if given (ake.js `hostChannel`). */
   send(bytes, tail) {
+    const n = bytes.length + (tail ? tail.length : 0);
+    if (QuicPath.held + n > MAX_ALL_BUFFERED) {
+      let most = this;
+      for (const p of QuicPath.live) if (p.unsent.bytes > most.unsent.bytes) most = p;
+      most.end();
+    }
     if (this.gone || this.closing) throw new Error("udp: link is closed");
-    if (this.unsent.bytes + bytes.length + (tail ? tail.length : 0) > MAX_BUFFERED) throw new Error("udp: outbound limit exceeded");
+    if (this.unsent.bytes + n > MAX_BUFFERED) throw new Error("udp: outbound limit exceeded");
     this.unsent.push(bytes);
     if (tail) this.unsent.push(tail);
-    this.wrote += bytes.length + (tail ? tail.length : 0);
+    this.wrote += n;
+    QuicPath.held += n;
     this.kick();
     return SENT;
+  }
+
+  /** Let go of what is unsent, on a connection that sends no more. */
+  dropUnsent() {
+    QuicPath.held -= this.unsent.bytes;
+    this.unsent = new Pieces();
   }
 
   /** What the connection has yet to take, and how much written it has (ake.js `hostChannel`). */
@@ -189,6 +211,7 @@ class QuicPath {
   /** Close the connection now, telling the peer if it can still hear. */
   end() {
     if (this.gone) return;
+    this.dropUnsent();
     this.flags |= QF_CLOSE;
     this.closing = true;
     this.kick();
@@ -278,9 +301,11 @@ class QuicPath {
     if (flags & QF_HS_KEYS) { this.hsKeys.fill(0); this.hsKeys = null; }
     if (flags & QF_KEYS) { this.keySet.fill(0); this.keySet = null; }
     const events = r[0];
-    const accepted = readU32BE(r, 1);
+    // Of what the path still holds: a call in flight as it closed carried what it let go.
+    const accepted = Math.min(readU32BE(r, 1), this.unsent.bytes);
     if (accepted > 0) {
       this.unsent.take(accepted);
+      QuicPath.held -= accepted;
       // The connection took all it was given: there may be room for more.
       if (this.unsent.bytes > 0) this.again = true;
       // Or nothing is left, and a close waits to send its fin.
@@ -327,6 +352,8 @@ class QuicPath {
   fail() {
     if (this.gone) return;
     this.gone = true;
+    this.dropUnsent();
+    QuicPath.live.delete(this);
     this.dueAt = Infinity;
     const drop = new Uint8Array(5);
     drop[0] = Q_DROP;

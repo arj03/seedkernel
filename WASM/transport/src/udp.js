@@ -56,6 +56,7 @@
 const N_UDP_BIND = "link/udpBind";
 const N_UDP_SEND = "link/udpSend";
 const N_UDP_CLOSE = "link/udpClose";
+const N_LINK_TURN = "link/turn";
 
 /** The probes' types, with QUIC's fixed bit clear (the header). */
 const TYPE_PROBE = 0x30, TYPE_PROBE_ACK = 0x31;
@@ -174,6 +175,8 @@ class Udp {
     this.live = new Set();      // negotiations, for the wake
     /** Connections that took packets in this event, for one call each after it. */
     this.turns = [];
+    /** The links waiting for a turn of their own to decode in (`nextTurn`). */
+    this.waiting = new Fifo();
     /** What goes out this turn, as `link/udpSend` takes it. */
     this.out = new Uint8Array(SEND_BATCH);
     this.outLen = 0;
@@ -325,6 +328,12 @@ class Udp {
     const turns = this.turns;
     this.turns = [];
     for (const s of turns) s.turn();
+  }
+
+  /** Resolves in a `turn` event of its own, once the host has taken what else is ready. */
+  nextTurn() {
+    callRetried(N_LINK_TURN, EMPTY);
+    return new Promise((go) => { this.waiting.push(go); });
   }
 
   /** Listen for QUIC on the host's `udp` listener socket `id` (`QuicListener`). */
@@ -716,10 +725,17 @@ function dcidWord(b, p, len) {
   return len >= 10 && b[p + 5] >= 4 ? readU32BE(b, p + 6) : -1;
 }
 
-/** Run `link` on a QUIC path, whose handshake is the link's (quic.js). */
+/** Run `link` on a QUIC path, whose handshake is the link's (quic.js). A read of more frames
+ *  than one `onWire` decodes goes on in turns of its own, as a host link's does in more
+ *  `linkBytes` (core.js). */
 function runOnQuic(link, quic) {
+  const rest = () => (link.unread ? udp.nextTurn().then(() => decode(EMPTY)) : undefined);
+  const decode = (bytes) => {
+    const decoding = link.onWire(bytes);
+    return decoding ? decoding.then(rest) : rest();
+  };
   quic.handshakeReader((m) => link.onHandshake(m));
-  quic.reader((bytes) => link.onWire(bytes));
+  quic.reader((bytes) => (link.reading = decode(bytes)));
 }
 
 class QuicListener {

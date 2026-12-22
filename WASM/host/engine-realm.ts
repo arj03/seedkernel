@@ -185,7 +185,11 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
       const under = opts.ownTurns && made.answered ? create(configuredMs, true) : made;
       causalContext.run(budget.causalClock, () => {
         try {
-          const len = bytes ? stage(bytes, true) : stage(enc.encode(errMessage(error)));
+          let len = 0;
+          // An answer the heap has no room for fails the call: left parked, it would hold
+          // what waits on it, and the memory that keeps, for good.
+          try { if (bytes) len = stage(bytes, true); } catch (err) { bytes = null; error = err; }
+          if (!bytes) len = stage(enc.encode(errMessage(error)));
           enter(under, budget.causalClock, (deadlineNs) => R_Settle(callId, bytes ? 1 : 0, len, deadlineNs));
         } catch (err) {
           // Interrupted or out of memory while resuming: guest code can't catch either, so

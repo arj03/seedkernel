@@ -36,6 +36,8 @@ export interface RawNet {
   pause(linkId: number, paused: boolean): void;
   /** Tear a link down; `graceful` flushes already-written bytes first. */
   close(linkId: number, graceful: boolean): void;
+  /** Send the occupant a `turn` event once the loop has taken what else is ready. */
+  turn(): void;
   /** A datagram socket on `port`, or on one the OS picks for 0, for the occupant's UDP paths
    *  (§12.7); its reads arrive as `datagrams` events. */
   udpBind(port: number): Promise<DatagramSocket>;
@@ -101,6 +103,11 @@ export function linkService(net: LinkBackend): ServiceHandlers<"link"> {
       net.status(payload.slice());
       return EMPTY;
     },
+    // -> (empty), and a `turn` event on a later turn of the host's loop.
+    "link/turn": () => {
+      net.turn();
+      return EMPTY;
+    },
     // [port u16]? -> [socket u32][port u16][addresses utf8], socket 0 for none. No port, or
     // 0, is one the OS picks.
     "link/udpBind": (payload) => net.udpBind(payload.length >= 2 ? (payload[0] << 8) | payload[1] : 0)
@@ -158,10 +165,12 @@ class LinkOutboundOwner {
   private readonly queued = new Fifo<number>();
   private charged = 0; // === sum(queued)
   private closed = false;
-  /** The occupant's `link/pause`, and the release of the reads held for it when it goes,
-   *  both wired to the link's reads by `register`. */
+  /** The link's reads, wired by `register`: the occupant's `link/pause`, the release of the
+   *  reads held for it when it goes, and what waits for the read in the realm, if there is
+   *  one, to be done. */
   pause: (paused: boolean) => void = () => {};
   dropReads: () => void = () => {};
+  afterRead: (fn: () => void) => void = (fn) => fn();
 
   constructor(
     readonly channel: RawLink,
@@ -450,6 +459,7 @@ export class TransportHost {
         // later turn; a racing callback is a no-op.
         queueMicrotask(() => this.channelClosed(linkId, link));
       },
+      turn: () => { setTimeout(() => this.tell(ev("turn")), 0); },
       udpBind: (port) => (bound() ? this.bind(port) : Promise.resolve(NO_SOCKET)),
       udpSend: (batch) => {
         const raw = this.opts.datagrams;
@@ -583,8 +593,15 @@ export class TransportHost {
       this.releaseInboundRead(activeBytes);
       activeBytes = -1;
     };
-    // Every teardown ends in `channelClosed`, which gives the held reads back.
+    // Every teardown ends in `channelClosed`, which gives the held reads back, and tells the
+    // occupant once it has decoded the read it has.
     link.dropReads = dropHeld;
+    let onRead: (() => void) | undefined;
+    link.afterRead = (fn) => {
+      // With nothing bound there is nobody to decode it, nor to be told after.
+      if (activeBytes < 0 || !this.call) fn();
+      else onRead = fn;
+    };
     /** Registered and not closing: a link the occupant closed reads nothing more. */
     const live = () => this.links.get(linkId) === link && !this.ending.has(link);
     const resume = () => {
@@ -595,6 +612,7 @@ export class TransportHost {
      *  finishes synchronously and recursion would grow the stack per read. */
     const releaseRead = () => {
       releaseActive();
+      onRead?.();
       for (;;) {
         if (!live()) { dropHeld(); return; }
         if (paused) return;
@@ -616,12 +634,20 @@ export class TransportHost {
      *  false when in flight. */
     const dispatchRead = (bytes: Uint8Array): boolean => {
       activeBytes = bytes.length;
+      return enterRead(bytes);
+    };
+    /** The read's event, and while the occupant answers `[1]`, it has more of the read to
+     *  decode, another with no bytes, once the loop has taken what else is ready. */
+    const enterRead = (bytes: Uint8Array): boolean => {
       let result: Promise<Uint8Array> | null;
       writeU32BE(readHead, readHead.length - 4, bytes.length);
       try { result = this.toTransport([readHead, bytes]); }
       catch (err) { this.reportOpError("linkBytes", err); return true; }
       if (!result) return true;
-      void result.then(releaseRead, (err: unknown) => { this.reportOpError("linkBytes", err); releaseRead(); });
+      void result.then((r) => {
+        if (r[0] === 1) setTimeout(() => { if (enterRead(EMPTY)) releaseRead(); }, 0);
+        else releaseRead();
+      }, (err: unknown) => { this.reportOpError("linkBytes", err); releaseRead(); });
       return false;
     };
 
@@ -668,12 +694,14 @@ export class TransportHost {
       try { this.opts.onLinkClosed?.(linkId, reason); }
       catch { /* a platform callback cannot corrupt this driver's link table */ }
     };
-    const r = this.toTransport(ev("linkClosed").u32(linkId));
-    if (!r) { report(EMPTY); return; }
-    void r.then(
-      report,
-      (err: unknown) => { report(EMPTY); this.reportOpError("linkClosed", err); },
-    );
+    link.afterRead(() => {
+      const r = this.toTransport(ev("linkClosed").u32(linkId));
+      if (!r) { report(EMPTY); return; }
+      void r.then(
+        report,
+        (err: unknown) => { report(EMPTY); this.reportOpError("linkClosed", err); },
+      );
+    });
   }
 
   /** Announce a link the host hands over: an accepted socket, or one that arrived through

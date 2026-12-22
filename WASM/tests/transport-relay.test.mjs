@@ -6,7 +6,7 @@
 
 import { testkit } from "./testkit.mjs";
 import {
-  makeTransportHost, until, linkedPeers, transportOp, OpArgs, PROTO, generateKeyPair,
+  makeTransportHost, until, linkedPeers, transportOp, OpArgs, PROTO, generateKeyPair, LoopbackChannels,
 } from "./transport-harness.mjs";
 import { FakeRelay, relayUrl } from "./fake-relay.mjs";
 import { randomBytes } from "node:crypto";
@@ -403,6 +403,20 @@ await test("a call on a relay the node only calls through is not taken", async (
   let failed = false;
   try { await B.request(A.peerId, PROTO, Uint8Array.of(2)); } catch { failed = true; }
   assert(failed && other.calls === 2 && other.splices.length === 1, "B's call there reaches A and is not taken");
+});
+
+await test("a relay that never confirms a registration is given up at the handshake's deadline", async (keep) => {
+  // Until then every dial of the peer waits on the relay, one to an address that works too.
+  const relay = new FakeRelay("relay:1"), fabric = new LoopbackChannels();
+  relay.silent = true;
+  const B = keep(await makeTransportHost({ channels: fabric.view(), listen: [{ label: "tcp", host: "loopback", port: 0 }] }));
+  const A = keep(await makeTransportHost({ channels: either(relay, fabric.view()), ...FAST }));
+  await addr(A, B.peerId, "relay+" + RELAY);
+  assert(!(await reaches(A, B)), "the relay reaches nobody");
+  await addr(A, B.peerId, `tcp://loopback:${B.driver.portOf("tcp")}`);
+  assert(await reaches(A, B), "and the peer's next address is dialed");
+  await joinRelay(A);
+  assert((await relayState(A)) === 2, "as a home relay it is redialed");
 });
 
 await test("a restarted relay is redialed, and the next send links again", async (keep) => {

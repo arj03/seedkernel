@@ -101,7 +101,7 @@ The host knows nothing about chat or storage. It offers a fixed, generic surface
 Every bound in the host follows one of three laws, kept apart because they compose differently: space sums over owners, lifetime shrinks along a causal chain, and rate needs a schedule. A population bound is not a rate bound, and reading a limit under one law as a guarantee under another is the mistake the split prevents.
 
 1. **Retained space has continuous custody.** Every host-side byte caused by untrusted input has a finite owner from creation to destruction, and a handoff reserves in the receiver before releasing the sender. No operation relaxes custody; a name may tighten what an owner admits (`fs/put` meets a storage quota), and the owner enforces its bound, not the dispatcher.
-2. **Causal lifetime has a monotone deadline.** One absolute deadline begins where an invocation starts and only shrinks through queues and calls. No callee can renew it. The link occupant is the one exception, for the reason §12.3 gives.
+2. **Causal lifetime has a monotone deadline.** One absolute deadline begins where an invocation starts, or for the host's own events where they are entered, and only shrinks through queues and calls. No callee can renew it. The link occupant is the one exception, for the reason §12.3 gives.
 3. **Initiation rate has explicit scheduling.** The realm wake paces the only fresh work a guest can start for itself. Work from the network arrives only over authenticated links and is bounded per invocation; there is no node-wide CPU guarantee, and pacing that ingress is the transport's.
 
 Three consequences shape every owner:

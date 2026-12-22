@@ -8,6 +8,9 @@ const MAX_HANDSHAKE_FRAME_BYTES = 8 * 1024;
 
 /** Below this, a framer's pieces gather into one accumulator. */
 const MERGE_BELOW = 8 * 1024;
+/** The frames one `push` delivers at most, leaving the rest for another (`more`): a peer can
+ *  fill a read with frames of a byte each, and the realm does nothing else meanwhile. */
+const PUSH_FRAMES = 64;
 
 /** A length-prefixed link is writable immediately; there is no negotiation. */
 class LengthFramer {
@@ -15,6 +18,7 @@ class LengthFramer {
     this.put = put;
     this.parts = new Pieces(MERGE_BELOW);
     this.cap = MAX_HANDSHAKE_FRAME_BYTES;
+    this.more = false; // whether the last `push` left whole frames
   }
 
   /** `[len u32][msg]`, with `msg` handed on as it is. */
@@ -38,12 +42,14 @@ class LengthFramer {
   /** Until the cap is raised, one message at a time, since handling it may raise the cap
    *  (ake.js `becomeAuthed`) before the next frame in the same read is measured. */
   parse(deliver) {
-    for (;;) {
+    this.more = false;
+    for (let n = 0;; n++) {
       if (this.parts.bytes < 4) return true;
       const p = this.parts;
       const len = ((p.byteAt(0) << 24) | (p.byteAt(1) << 16) | (p.byteAt(2) << 8) | p.byteAt(3)) >>> 0;
       if (len > this.cap) return false;
       if (this.parts.bytes < 4 + len) return true;
+      if (n === PUSH_FRAMES) return this.more = true;
       this.parts.take(4);
       const step = deliver(this.parts.take(len));
       if (this.cap !== maxFrameBytes) return Promise.resolve(step).then(() => this.parse(deliver));
@@ -142,6 +148,7 @@ class WsFramer {
     this.client = weDialed;
     this.cap = MAX_HANDSHAKE_FRAME_BYTES;
     this.parts = new Pieces(MERGE_BELOW);      // inbound: handshake head, then frames
+    this.more = false;                         // as `LengthFramer`'s
     this.open = false;
     // `send` waits on this until the upgrade completes, or fails with it (`abort`, §12.6).
     this.opened = Promise.withResolvers();
@@ -277,7 +284,8 @@ class WsFramer {
    *  binary frames: each of a stranger's messages is one, while a ping or a fragment costs a
    *  module call and never makes a message to refuse. */
   async frames(deliver) {
-    for (;;) {
+    this.more = false;
+    for (let n = 0;; n++) {
       // A server expects masked frames, a client unmasked.
       const h = wsHead(this.parts, !this.client, this.cap);
       if (h === null) return true;
@@ -285,6 +293,7 @@ class WsFramer {
       const { fin, opcode } = h;
       if (this.wholeOnly && (!fin || opcode !== WS_OP_BINARY)) return false;
       if (this.parts.bytes < h.head + h.len) return true;
+      if (n === PUSH_FRAMES) return this.more = true;
       let payload;
       if (this.client) {
         this.parts.take(h.head);

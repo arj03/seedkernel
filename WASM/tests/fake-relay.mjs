@@ -101,6 +101,7 @@ export class FakeRelay {
     this.calls = 0;
     this.spliceBytes = 0;        // bytes forwarded through splices
     this.refuseSplices = false;  // a relay that takes calls but joins nothing
+    this.silent = false;         // a relay that completes the handshake and registers nobody
     this.callerName = null;      // a lying relay: the key hex it names every caller as
     this.controlWire = [];       // every message a relay link carried, either way
     this.tells = [];             // [key hex, bytes] for every tell a node sent
@@ -227,6 +228,7 @@ export class FakeRelay {
     c.send = direction(H(ee, pq, this.secret, h3, LABEL.r2i), this.rekeyAfterFrames);
     c.hs = null;
     c.key = hex(id);
+    if (this.silent) return;
     this.registered.set(c.key, c);
     this.record(c, Uint8Array.of(R_REGISTERED));
   }

@@ -275,7 +275,7 @@ class Core {
   constructor() {
     this.connecting = new Map(); // peerId to Link[] (outbound, pre-auth)
     this.addrs = new Map();      // peerId to { dest, secret }: the address book
-    this.readyWaiters = [];      // [{check, d, due, answer}], one per in-flight ready() or dial
+    this.readyWaiters = [];      // [{check, d, due, answer}], one per ready(), dial or relay registration in flight
     this.dialing = new Map();    // peerId to in-flight dial, so concurrent senders share one
     this.limiter = new LinkLimiter(maxUnverified, maxPerSource, maxVerified, maxAuthed);
   }
@@ -578,11 +578,13 @@ entry("linkOpen", (r) => {
 });
 
 /** Bytes from one socket read, answered once decoded; decoded requests go out as their
- *  own `link/deliver` calls. */
+ *  own `link/deliver` calls. `[1]` asks for the event again, with no bytes, for frames the
+ *  read holds past what one decodes. */
 entry("linkBytes", async (r) => {
   const link = linksById.get(r.u32());
-  if (link) await link.onWire(r.blob());
-  return EMPTY; // an async op bypasses `runOp`'s `|| EMPTY`
+  if (!link) return EMPTY; // an async op bypasses `runOp`'s `|| EMPTY`
+  await link.onWire(r.blob());
+  return link.unread ? Uint8Array.of(1) : EMPTY;
 });
 
 /** The socket closed. Answers `[severity u8][reason utf8]` (`closeReason`, ake.js), once
@@ -604,10 +606,14 @@ function channelClosed(linkId) {
 }
 
 /** A link this realm runs itself (udp.js) went away, which no `linkClosed` will say: on a
- *  later turn, as the host would. Its reason goes unprinted, having no host to print it. */
+ *  later turn, behind what it still decodes, as the host would. Its reason goes unprinted,
+ *  having no host to print it. */
 function localClosed(linkId) {
-  void Promise.resolve().then(() => channelClosed(linkId));
+  void Promise.resolve(linksById.get(linkId)?.reading).then(() => channelClosed(linkId));
 }
+
+/** The turn a link of this realm's own asked for (udp.js `nextTurn`). */
+entry("turn", () => { udp.waiting.shift()?.(); });
 
 /** What the host's datagram sockets read since the last of these (udp.js). */
 entry("datagrams", (r) => { udp.onDatagrams(r); });

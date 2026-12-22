@@ -453,6 +453,31 @@ await test("packets grow to 1452 bytes on a path that carries them, and stay 120
   }
 });
 
+await test("paths whose peers stop acking share one limit on what waits, past which the one holding the most closes", async () => {
+  // Each path may hold 16 MiB, in the one heap of the realm that runs them all.
+  const net = fabric(), MiB = 1 << 20;
+  const A = udpRealm(rawOver(net.machine("10.0.0.1", false)));
+  const others = [2, 3, 4].map((n) => udpRealm(rawOver(net.machine(`10.0.0.${n}`, true))));
+  try {
+    const paths = [];
+    for (const B of others) paths.push((await negotiate(A, B)).a);
+    await until(() => paths.every((p) => p.authed), 5000, "every handshake");
+    net.cut();
+    const [most, less, next] = paths;
+    for (let i = 0; i < 14; i++) most.send(new Uint8Array(MiB));
+    for (let i = 0; i < 12; i++) less.send(new Uint8Array(MiB));
+    for (let i = 0; i < 10; i++) next.send(new Uint8Array(MiB));
+    assert(most.closing && most.unsent.bytes === 0, "the one holding the most closes, and lets go of what it held");
+    assert(!less.closing && !next.closing, "and no other");
+    await until(() => most.gone, 5000, "its connection to be dropped");
+    for (let i = 0; i < 6; i++) next.send(new Uint8Array(MiB));
+    assert(!less.closing && !next.closing, "what it held no longer counts");
+  } finally {
+    A.close();
+    for (const B of others) B.close();
+  }
+});
+
 await test("a graceful close lets what was written arrive first, then the peer hears the close", async () => {
   const pair = await streamPair({ loss: 0.05, late: 0.02 });
   const atB = reader(pair.b);
@@ -1356,6 +1381,23 @@ await test("a node dials another at quic://ip:port, with no relay, and the link 
   const big = await B.request(A.peerId, PROTO, generatorRequest(1024 * 1024, 5));
   assert(big.length === 1024 * 1024 && big.every((x, i) => x === ((i * 5) & 255)), "and a large one back, intact");
   assert((await routes(A)).get(B.peerId) === true && (await routes(B)).get(A.peerId) === true, "a direct link at both ends");
+});
+
+await test("tiny records on a QUIC link are decoded a turn's worth at a time, all of them, before its close", async (keep) => {
+  let turns = 0;
+  const { node: B, port } = await quicListener({ onHostCall: (name) => { if (name === "link/turn") turns++; } });
+  keep(B);
+  const A = await makeTransportHost({ datagrams: nodeRawDatagrams() });
+  await A.addr(B.peerId, `quic://127.0.0.1:${port}`);
+  await A.request(B.peerId, PROTO, Uint8Array.of(0));
+  const N = 150;
+  await Promise.all(Array.from({ length: N }, (_, i) => A.sendNoReplyAsHost(B.peerId, PROTO, Uint8Array.of(i))));
+  await transportOp(A, new OpArgs("forget").blob(Buffer.from(B.peerId, "hex")));
+  await until(async () => (await linkedPeers(B)).length === 0, 5000, "the close");
+  const seen = (await B.seen()).slice(1);
+  A.shell.close();
+  assert(seen.length === N && seen.every((b, i) => b[0] === i), `every record in order, got ${seen.length}`);
+  assert(turns > 0, "over more than one turn");
 });
 
 await test("a node back at quic:// while its dead connection is still held is the only one routed to", async (keep) => {

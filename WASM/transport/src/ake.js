@@ -650,6 +650,10 @@ class Link {
     return ok.then((good) => (good ? this.lastStep : this.refuse()));
   }
 
+  /** Whether the last read holds more frames than one `onWire` decodes (framing.js
+   *  `PUSH_FRAMES`): another with no bytes goes on with it. */
+  get unread() { return this.framer !== null && this.framer.more && !this.closed && !this.stalled; }
+
   /** Route one whole link message. It carries no type: this end's role and progress pick
    *  the handler, which checks the exact width (§12.6). */
   onMessage(m) {

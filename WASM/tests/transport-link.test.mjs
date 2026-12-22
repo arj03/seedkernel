@@ -1966,6 +1966,33 @@ await test("DRIVER BACKPRESSURE: the inbound byte budget is shared by every link
     "the link crossing the shared byte ceiling must fail without closing its neighbour");
 });
 
+// An occupant that answers `[1]` has more of the read to decode than it took: the event
+// comes again with no bytes, and the link's next read and its `linkClosed` wait behind it.
+await test("DRIVER: a read answered [1] comes again, ahead of the link's next read and its close", async (keep) => {
+  const factory = new InjectedChannels();
+  const driver = keep(new TransportHost({ channels: factory, suppressLinkLog: true }));
+  const events = [];
+  let more = 3;
+  driver.activate((input) => {
+    const { op, args } = opOf(input);
+    if (op === "linkBytes") events.push(args.length - 8);
+    else if (op === "linkClosed") events.push("closed");
+    return Promise.resolve(op === "linkBytes" && more-- > 0 ? Uint8Array.of(1) : new Uint8Array());
+  });
+  await driver.start();
+  const channel = factory.give(new UnpausableChannel());
+  await settle(0);
+  channel.emit(new Uint8Array(5));
+  channel.emit(new Uint8Array(7));
+  await until(() => events.length === 5, 1000, "both reads");
+  assert(events.join() === "5,0,0,0,7", `the second read waits for the first, got ${events}`);
+  more = 2;
+  channel.emit(new Uint8Array(9));
+  channel.closed();
+  await until(() => events.includes("closed"), 1000, "the close");
+  assert(events.slice(5).join() === "9,0,0,closed", `and so does the close, got ${events.slice(5)}`);
+});
+
 // A read that finishes synchronously (nothing bound) lets a full hold drain in one pass.
 // It must drain as a loop, not with one stack frame per held slice, and the socket must
 // end up readable again.

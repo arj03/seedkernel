@@ -57,7 +57,8 @@ export interface RealmOptions {
 /** One confined guest realm, independent of the target that implements it. */
 export interface Realm {
   /** Invoke the entrypoint for `[kind u8][caller 32][body ...]`, serialized per realm. An omitted
-   *  deadline means a host-initiated call on this realm's own ceiling. */
+   *  deadline means a host-initiated call on this realm's own ceiling, and `Infinity` one
+   *  nobody waits on, such as a host event (`serializeCalls`). */
   call(payload: Parts, deadlineMs?: number, causalClock?: CausalClock): Promise<Uint8Array>;
   dispose(): void;
 }
@@ -202,6 +203,9 @@ export function settleByDeadline(deadlines: { add(d: Deadline): void; drop(d: De
  *  answer while the turn itself runs on the realm's own ceiling. Payloads are borrowed
  *  from bounded upstream owners, so the queue needs no depth cap of its own.
  *
+ *  A deadline of `Infinity` is a host event's: nothing sends it again, so it never expires
+ *  in the queue, and its deadline starts when it is entered.
+ *
  *  An idle realm is entered at admission, unless `inside` says a realm is running right now
  *  (this admission is a host call one made): entering then would nest in that frame and
  *  charge its clock, so the entry waits for a fresh turn, as it does behind another. */
@@ -281,6 +285,10 @@ export function serializeCalls(
       const err = notReady();
       if (err) { finish(entry, false, err); continue; }
       running = entry;
+      if (entry.at === Infinity && defaultDeadlineMs !== Infinity) {
+        entry.at = now + defaultDeadlineMs;
+        deadlines.add(entry);
+      }
       try {
         entry.invocation = invoke(entry.payload,
           ownTurns ? defaultDeadlineMs : entry.at === Infinity ? Infinity : entry.at - now, entry.causalClock, entry);
@@ -296,7 +304,7 @@ export function serializeCalls(
 
     let at: number;
     // A callee may tighten its ceiling, never mint time for the caller.
-    try { at = deadlineAt(Math.min(suppliedDeadlineMs ?? defaultDeadlineMs, defaultDeadlineMs)); }
+    try { at = deadlineAt(suppliedDeadlineMs === Infinity ? Infinity : Math.min(suppliedDeadlineMs ?? defaultDeadlineMs, defaultDeadlineMs)); }
     catch (err) { return Promise.reject(err); }
     return new Promise<Uint8Array>((pass, fail) => {
       const entry: Entry = { at, payload, causalClock, pass, fail, settled: false, expire, resolve, reject };

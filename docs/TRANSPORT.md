@@ -147,7 +147,7 @@ control   [0x02][tag u8][body ..]
 - **An empty response is an answer**: no app claims the protocol, the app failed, the answer would not fit one frame, or the receiver had no room for the request. So a response is at least five bytes, and "nobody here serves that" stays distinct from an unreachable peer, which is no response at all.
 - **Control frames** are the transport's own messages and never reach an app: tag `0x00` asks the peer to close the relayed links a direct link replaced (Direct paths), and the letter tags are direct-path signals.
 
-A receiver bounds what one peer's requests may hold while they wait for an answer, sharing room equally among waiting peers, and answers a request past that bound empty at once. That bounds memory, not cost: an admitted request runs to its deadline, and CPU across peers is not scheduled.
+A receiver bounds what one peer's requests may hold while they wait for an answer, sharing room equally among waiting peers, and answers a request past that bound empty at once. That bounds memory, not cost: an admitted request runs to its deadline, and CPU across peers is not scheduled. What it does bound is a turn: a link decodes at most 64 records before the node's other events go, so a peer that fills its reads with tiny ones holds the others up by that many at a time, not by the whole read.
 
 ## 12.6.3 The contact secret, the network key, and the peer list
 
@@ -183,7 +183,7 @@ pk[.secret]@quic://ip:port
 
 A relay is a peer. A node opens one link to it at `<origin>/v1/` over WebSocket and runs the channel handshake on it, as initiator, pinned to the relay key from its URL and presenting the relay's contact secret if it has one. The relay link always uses the public network key (32 zero bytes) and a fixed `rekeyAfterFrames` of 2²⁴, whatever the node's own settings, so one relay serves every network and needs to know nothing about a node's configuration. The `/v1/` path names the relay wire version, so a relay speaking another refuses the socket rather than misread it.
 
-**Registration is the handshake.** msg3 proves the node's key, and the relay routes calls for that key to the link that proved it last, saying so with a `registered` message. Nothing else registers a key.
+**Registration is the handshake.** msg3 proves the node's key, and the relay routes calls for that key to the link that proved it last, saying so with a `registered` message. Nothing else registers a key. The handshake's deadline covers that message too: a node drops a relay that has not sent it by then, so calls through it fail rather than wait.
 
 **A relay is its key.** A node holds one link per relay key, wherever it was dialed, and a call through the relay goes on that link and opens its splice at that link's origin. A relay answering at two origins (`ws://` and `wss://`, a name and an address) routes a key's calls to the link that registered it last, so a second link would take the node's calls from the link that answers them.
 
@@ -287,6 +287,8 @@ The client's parameters cross at Initial too, as a TLS ClientHello carries them,
 **Transport parameters a peer should match**: `max_idle_timeout` 30 s, the stream and connection windows 4 MiB, no greasing of the fixed bit (RFC 9287), since the fixed bit is how a UDP socket tells QUIC packets from probes. QUIC sends no keep-alive of its own: the link's keepalive asks well inside the idle timeout on an idle path, which also holds its NAT mappings open, so a `linkKeepaliveMs` of 0, or one near 30 s, loses an idle UDP path after 30 s. A path starts at 1200-byte packets and probes up to 1452 (RFC 8899).
 
 **The heap.** All of a node's connections live in quic.wasm's one heap, capped at 48 MiB, and a peer chooses much of what its own holds: up to a window past a gap it leaves in its stream, up to a window this end has not read, and up to a window this end sent and the peer has not acked. So each allocation is charged to its connection, and one that does not fit closes the connection holding the most of the heap and tries again. A peer that pins its windows loses its own connection before any that holds less; an honest connection holding more, as a fast transfer far away can, goes first. The closed connection's peer hears nothing and gives up at its idle timeout.
+
+What a connection has yet to take of the link's writes waits in the transport's own heap: at most 16 MiB for each and 32 MiB for all of them, past which the one holding the most is closed, and told so.
 
 ### QUIC listeners
 

@@ -53,8 +53,8 @@ export const HOST_SERVICES = {
   timer: { calls: ["arm", "clear"] },
   // Raw links, and the raw datagram sockets the occupant runs its UDP paths over (§12.7).
   link: {
-    calls: ["open", "send", "pause", "close", "deliver", "status", "udpBind", "udpSend", "udpClose"],
-    events: ["linkOpen", "linkBytes", "linkClosed", "datagrams", "listening"],
+    calls: ["open", "send", "pause", "close", "deliver", "status", "turn", "udpBind", "udpSend", "udpClose"],
+    events: ["linkOpen", "linkBytes", "linkClosed", "turn", "datagrams", "listening"],
   },
 } as const;
 export type ServiceName = keyof typeof HOST_SERVICES;
