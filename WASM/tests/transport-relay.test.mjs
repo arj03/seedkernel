@@ -515,4 +515,19 @@ await test("a peer reached only through a relay is handed one frame's worth of r
   assert(got.length === 6, "every request is answered once the relay forwards");
 });
 
+await test("requests sent to a peer before its relayed link is up are all answered", async (keep) => {
+  const relay = new FakeRelay("relay:1");
+  const A = keep(await relayNode(relay));
+  const B = keep(await relayNode(relay));
+  for (const n of [A, B]) await joinRelay(n);
+  await addr(A, B.peerId, "relay+" + RELAY);
+  relay.paused = true; // the splice's handshake waits, so the first frame's worth queues on the dial
+  const answers = Array.from({ length: 6 }, (_, i) => A.requestAsHost(B.peerId, PROTO, new Uint8Array(600_000).fill(i))
+    .then((r) => r[0], () => "failed"));
+  await until(() => relay.pausedBytes > 0, 3000, "the dial to reach the relay");
+  await settle(200);
+  relay.resume();
+  assert((await Promise.all(answers)).join() === "0,1,2,3,4,5", `each with its own answer, got ${await Promise.all(answers)}`);
+});
+
 summary("Relays");

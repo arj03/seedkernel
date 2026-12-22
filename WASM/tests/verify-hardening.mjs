@@ -65,7 +65,7 @@ const hostRealm = async (opts) => {
 };
 const { createDeadlineQueue, serializeCalls } = await imp("build/host/realm-queue.js");
 
-const { ok, throws, summary, sleep } = testkit();
+const { ok, throws, assertEqual, summary, sleep } = testkit();
 /** Await a promise and assert it rejects: the async form of `throws`, needed because
  *  `PureModuleLoader.build` is async. */
 const rejects = async (p, msg) => { let threw = false; try { await p; } catch { threw = true; } ok(threw, msg); };
@@ -1090,37 +1090,56 @@ console.log("\n§12.6 — host socket send queues are bounded");
   ok(drain.transport.closed,
     "and no more: the ceiling still bites on the undrained remainder");
 
-  // Every link holds its own ceiling's worth; the node's allowance is a whole number of
-  // those, so the link past it is refused.
-  const perLink = new Uint8Array(MAX_OUTBOUND_QUEUE_BYTES);
-  const linksWithin = MAX_NODE_OUTBOUND_QUEUE_BYTES / MAX_OUTBOUND_QUEUE_BYTES;
-  const parentLinks = Array.from({ length: linksWithin + 1 }, () => {
-    const listeners = new Map();
-    return {
+  // Every link may hold its own ceiling's worth, but the node's allowance is a few of those.
+  // Past it the link holding the most goes, whoever writes: peers that stop reading must not
+  // cost one that reads its link. `run(count, fill)` opens `count` links that never drain and
+  // answers which of them `fill(send)` got closed.
+  const MIB = 1 << 20;
+  const run = (count, fill) => {
+    const stuck = Array.from({ length: count }, () => ({
       held: 0, closed: false,
       send(bytes) { this.held += bytes.length; },
       buffered() { return this.held; },
       close() { this.closed = true; },
-      onData(cb) { listeners.set("data", cb); },
-      onClose(cb) { listeners.set("close", cb); },
-    };
-  });
-  let parentNext = 0;
-  const parentDriver = new TransportHost({
-    channels: {
-      connect: () => parentLinks[parentNext++],
-      listen: async (addrs) => addrs.map(() => 0),
-      close() {},
-    },
-  });
-  parentDriver.activate(() => Promise.resolve(new Uint8Array()));
-  const parentRaw = parentDriver.rawNet();
-  for (const id of parentLinks.map((_, i) => parentRaw.open(String(i)).linkId)) {
-    parentRaw.send(id, perLink);
-  }
-  ok(parentLinks.slice(0, linksWithin).every((l) => !l.closed) && parentLinks[linksWithin].closed,
-    "the node allowance prevents individually legal links multiplying retained bytes");
-  parentDriver.close();
+      onData() {}, onClose() {},
+    }));
+    let next = 0;
+    const driver = new TransportHost({
+      channels: { connect: () => stuck[next++], listen: async (addrs) => addrs.map(() => 0), close() {} },
+    });
+    driver.activate(() => Promise.resolve(new Uint8Array()));
+    const raw = driver.rawNet();
+    const ids = stuck.map((_, i) => raw.open(String(i)).linkId);
+    fill((i, bytes) => raw.send(ids[i], new Uint8Array(bytes)));
+    const closed = stuck.flatMap((l, i) => (l.closed ? [i] : []));
+    const retained = stuck.reduce((n, l) => n + (l.closed ? 0 : l.held), 0);
+    driver.close();
+    ok(retained <= MAX_NODE_OUTBOUND_QUEUE_BYTES, `the node never holds past its allowance (${retained / MIB} MiB)`);
+    return closed.join();
+  };
+  const within = MAX_NODE_OUTBOUND_QUEUE_BYTES / MAX_OUTBOUND_QUEUE_BYTES;
+  assertEqual(run(within + 1, (send) => {
+    for (let i = 0; i < within; i++) send(i, MAX_OUTBOUND_QUEUE_BYTES - (i === 2 ? 0 : MIB));
+    send(within, (within - 1) * MIB);
+    send(within, 1);
+  }), "2", "a write past the node's allowance closes the link holding the most, not the writer");
+  assertEqual(run(within + 1, (send) => {
+    for (let i = 0; i <= within; i++) send(i, MAX_NODE_OUTBOUND_QUEUE_BYTES / 8);
+    for (let i = 0; i < 3; i++) send(i, MAX_NODE_OUTBOUND_QUEUE_BYTES / 8);
+    send(3, MAX_NODE_OUTBOUND_QUEUE_BYTES / 8);
+  }), "0", "one is enough when it makes the room");
+  assertEqual(run(within + 1, (send) => {
+    for (let i = 0; i < within; i++) send(i, 14 * MIB);
+    send(within, 8 * MIB);
+    send(1, 1);
+  }), "1", "a writer none holds more than is the one refused");
+  assertEqual(run(within + 1, (send) => {
+    for (let i = 0; i < within; i++) {
+      for (let n = 0; n < MAX_OUTBOUND_QUEUE_SLICES - (i === 0 ? 1 : 0); n++) send(i, 1);
+    }
+    send(within, 8 * MIB);
+    send(within, 1);
+  }), "1", "and the most is by writes where those are what ran out");
 
   // Node reports its platform backlog to the same link owner. A connect cannot progress
   // while this synchronous loop runs, so both exact boundaries are deterministic without

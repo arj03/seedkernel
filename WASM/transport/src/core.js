@@ -372,6 +372,7 @@ class Core {
       onAuth: (pid, l) => this.onAuth(pid, l),
       onFrame: (pid, frame, pk, l) => (frame[0] === KIND_CTL ? this.onControl(pid, frame, l) : reqres.onFrame(pid, frame, pk, l)),
       onClose: (l) => this.forget(l),
+      onDrop: (frame) => reqres.sentOn(frame, null),
     });
     linksById.set(link.linkId, link);
     // `connecting` steers outbound frames at a dial still handshaking.
@@ -425,16 +426,16 @@ class Core {
     // to its peer fails what waits on it now, not at its timeout, a `dial` waiter too.
     const peerId = link.peerId || link.dialedPeerId;
     if (peerId) {
+      if (!link.authed && router.linkCount(peerId) === 0 && !this.connecting.has(peerId)) {
+        reqres.peerDown(peerId);
+        this.checkReady();
+      }
       for (const frame of link.takeQueued()) reqres.sentOn(frame, this.place(peerId, frame));
       // A link that broke, with no goodbye either way, fails what went out on it and is
       // unanswered now, not at its timeout, though the peer has other links: what it lost
       // gets no answer. A deliberate close leaves them, since the peer answers on another
       // link one it no longer routes (Router `sendOn`).
       if (!link.parting && !link.peerSaidGoodbye) reqres.linkDown(link);
-      if (!link.authed && router.linkCount(peerId) === 0 && !this.connecting.has(peerId)) {
-        reqres.peerDown(peerId);
-        this.checkReady();
-      }
     }
     // Left in `linksById`: `linkClosed` still has to ask why it closed.
   }

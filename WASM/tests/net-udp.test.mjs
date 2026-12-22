@@ -1303,6 +1303,24 @@ await test("a peer back through the relay while its dead UDP path is still held 
   assert(resp.length === 3 && resp[2] === 9, "B's request crosses the new path, not the dead one");
 });
 
+await test("requests held back from the relay do not overflow the path they move to", async (keep) => {
+  // The relayed link takes a frame's worth at a time, so most of these still wait when the
+  // path comes up. Its queue holds eight frames' worth, a twelfth of them.
+  const relay = new FakeRelay("relay:8080");
+  const config = { transportConfig: { maxFrameBytes: 64 * 1024 }, datagrams: nodeRawDatagrams() };
+  const A = keep(await makeTransportHost({ channels: relay.factory(), ...config }));
+  const B = keep(await makeTransportHost({
+    channels: relay.factory(), ...config,
+    onHostAnswer: (name, answer) => (name === "link/deliver" ? settle(20).then(() => answer) : answer),
+  }));
+  for (const n of [A, B]) await joinRelay(n, relayUrl("relay:8080"));
+  await A.addr(B.peerId, "relay+" + relayUrl("relay:8080"));
+  const answers = await Promise.all(Array.from({ length: 100 }, (_, i) => A.requestAsHost(B.peerId, PROTO, new Uint8Array(60_000).fill(i))
+    .then((r) => r.length === 60_000 && r[0] === i, () => false)));
+  assert(answers.every((right) => right), `every request is answered, ${answers.filter((right) => !right).length} were not`);
+  assert((await routes(A)).get(B.peerId) === true, "over the path, which stays up");
+});
+
 await test("a peer with no UDP path declines it, and the offering side offers WebRTC next", async (keep) => {
   const relay = new FakeRelay();
   const [small, large] = sortedIdentities(2);

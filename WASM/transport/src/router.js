@@ -37,8 +37,9 @@ class Router {
     if (!pool || pool.links.length === 0) return false;
     const i = pool.next % (pool.direct || pool.links.length);
     pool.next = i + 1;
-    pool.links[i].send(frame);
-    return pool.links[i];
+    const link = pool.links[i];
+    link.send(frame);
+    return link;
   }
 
   /** Send on `link` while `send` could pick it, else as `send` does. An answer goes back
@@ -160,12 +161,15 @@ class ReqRes {
   constructor() {
     // By corr: {to, d, due}, the deferred that answers the app and when it times out.
     this.pending = new Map();
-    this.nextCorr = 1;
+    // Random, so the answer to a request of this node's earlier run, which the peer sends on
+    // the link it has now, matches none of this run's.
+    this.nextCorr = 1 + Math.floor(Math.random() * 0xffffffff);
     // By peerId: the weight of its requests waiting on `link/deliver`; plus the total.
     this.delivering = new Map();
     this.deliveringWeight = 0;
-    // By peerId, for a peer reached only through relays: { bytes: the requests sent there
-    // and not yet answered, waiting: corrs held back, oldest first }.
+    // By peerId, for a peer reached only through relays, and until what was held back for it
+    // is answered: { bytes: the requests sent through here and not yet answered, waiting:
+    // corrs held back, oldest first }.
     this.relayed = new Map();
   }
 
@@ -214,10 +218,10 @@ class ReqRes {
     frame[REQ_PROTO_LEN_AT] = proto.length;
     frame.set(proto, REQ_HEAD_LEN);
     frame.set(payload, REQ_HEAD_LEN + proto.length);
-    if (noReply) { this.put(0, to, frame); return; }
+    if (noReply) { this.put(to, frame); return; }
     const p = { to, d, due: requestTimeoutMs > 0 ? dueIn(requestTimeoutMs) : Infinity, relayedBytes: 0, held: null, link: null };
     this.pending.set(corr, p);
-    if (!router.relayedOnly(to)) { this.put(corr, to, frame); return; }
+    if (!router.relayedOnly(to)) { this.put(to, frame); return; }
     // A relay may meter its splices, and whatever is handed to one waits there, past
     // recall, even once a direct link replaces it. So a peer reached only through relays
     // has one frame's worth of requests unanswered at a time, the rest held here, unsealed,
@@ -229,12 +233,13 @@ class ReqRes {
     this.pumpRelayed(to);
   }
 
-  /** Send what a peer's relay window has room for, or everything once a direct link
-   *  routes. A request may fill an empty window alone, however large. */
+  /** Send what a peer's window has room for: a frame's worth through a relay, and once a
+   *  direct link routes, half of what that link queues, since all that was held could overflow
+   *  it. A request may fill an empty window alone, however large. */
   pumpRelayed(to) {
     const q = this.relayed.get(to);
     if (!q) return;
-    const direct = !router.relayedOnly(to);
+    const room = router.relayedOnly(to) ? maxFrameBytes : maxOutboundQueueBytes / 2;
     while (q.waiting.size > 0) {
       const p = this.pending.get(q.waiting.peek());
       if (!p) {
@@ -242,35 +247,31 @@ class ReqRes {
         continue;
       }
       const frame = p.held;
-      if (!direct && q.bytes > 0 && q.bytes + frame.length > maxFrameBytes) break;
-      const corr = q.waiting.shift();
+      if (q.bytes > 0 && q.bytes + frame.length > room) break;
+      q.waiting.shift();
       p.held = null;
-      if (!direct) {
-        p.relayedBytes = frame.length;
-        q.bytes += frame.length;
-      }
-      this.put(corr, to, frame);
+      p.relayedBytes = frame.length;
+      q.bytes += frame.length;
+      this.put(to, frame);
     }
-    if (q.waiting.size === 0 && (direct || q.bytes === 0)) this.relayed.delete(to);
+    if (q.waiting.size === 0 && q.bytes === 0) this.relayed.delete(to);
   }
 
-  /** Hand a request frame to a link; one no link takes fails its request at once. */
-  put(corr, to, frame) {
+  /** Hand a request frame to a link (`sentOn`). */
+  put(to, frame) {
     // A routed peer takes it now, without the dial path's promise.
     const placed = to !== ownId && core.place(to, frame);
     if (placed) { this.sentOn(frame, placed); return; }
-    const unanswerable = () => this.finish(corr, null);
-    core.sendFrame(to, frame).then((link) => {
-      if (link) this.sentOn(frame, link);
-      else unanswerable();
-    }, unanswerable);
+    core.sendFrame(to, frame).then((link) => this.sentOn(frame, link), () => this.sentOn(frame, null));
   }
 
-  /** The link a request frame went out on, for `linkDown`. */
+  /** The link a request frame went out on, for `linkDown`. One no link took, or whose link
+   *  closed rather than take it, fails its request at once. */
   sentOn(frame, link) {
-    if (!link || frame[0] !== KIND_REQ) return;
-    const p = this.pending.get(readU32BE(frame, 1));
-    if (p) p.link = link;
+    if (frame[0] !== KIND_REQ) return;
+    const corr = readU32BE(frame, 1), p = this.pending.get(corr);
+    if (!link || link.closed) this.finish(corr, null);
+    else if (p) p.link = link;
   }
 
   /** A link left routing: its requests still waiting get no answer. */

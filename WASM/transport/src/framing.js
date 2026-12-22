@@ -150,8 +150,9 @@ class WsFramer {
     this.headLen = 0;
     this.h0 = -1; this.h1 = -1; this.h2 = -1; this.h3 = -1;
     this.fragOpcode = -1;
-    this.frags = [];
-    this.fragBytes = 0;
+    this.frags = new Pieces(MERGE_BELOW);      // the fragments of the message being read
+    // Whether only whole binary frames are read, until the cap is raised (`frames`).
+    this.wholeOnly = !weDialed;
     // Writes and reads each run on a chain, so async module calls never reorder bytes:
     // the record layer counts nonces.
     this.writes = Promise.resolve();
@@ -173,10 +174,10 @@ class WsFramer {
     }
   }
 
-  raiseCap() { this.cap = maxFrameBytes; }
+  raiseCap() { this.cap = maxFrameBytes; this.wholeOnly = false; }
 
   /** Drop what is buffered: the link refused its peer and reads nothing more (ake.js `stall`). */
-  discard() { this.parts = new Pieces(MERGE_BELOW); this.frags = []; this.fragBytes = 0; }
+  discard() { this.parts = new Pieces(MERGE_BELOW); this.frags = new Pieces(MERGE_BELOW); }
 
   /** Put one frame: a server's as its head and the payload, a client's once ws.wasm has
    *  masked it. */
@@ -272,15 +273,18 @@ class WsFramer {
   }
 
   /** Parse whatever frames are complete. Until the cap is raised, each message is handled
-   *  before the next frame is measured (`dispatch`). */
+   *  before the next frame is measured (`dispatch`), and a server reads nothing but whole
+   *  binary frames: each of a stranger's messages is one, while a ping or a fragment costs a
+   *  module call and never makes a message to refuse. */
   async frames(deliver) {
     for (;;) {
       // A server expects masked frames, a client unmasked.
       const h = wsHead(this.parts, !this.client, this.cap);
       if (h === null) return true;
       if (h === false) return false;
-      if (this.parts.bytes < h.head + h.len) return true;
       const { fin, opcode } = h;
+      if (this.wholeOnly && (!fin || opcode !== WS_OP_BINARY)) return false;
+      if (this.parts.bytes < h.head + h.len) return true;
       let payload;
       if (this.client) {
         this.parts.take(h.head);
@@ -291,21 +295,18 @@ class WsFramer {
       }
       if (opcode === WS_OP_CONT) {
         if (this.fragOpcode < 0) return false;
-        this.fragBytes += payload.length;
-        if (this.fragBytes > this.cap) return false;
         this.frags.push(payload);
+        if (this.frags.bytes > this.cap) return false;
         if (fin) {
-          const msg = concatBytes(this.frags);
           const first = this.fragOpcode;
-          this.fragOpcode = -1; this.frags = []; this.fragBytes = 0;
-          if (!(await this.dispatch(first, msg, deliver))) return false;
+          this.fragOpcode = -1;
+          if (!(await this.dispatch(first, this.frags.take(this.frags.bytes), deliver))) return false;
         }
       } else if (!fin) {
         // The first fragment of a data message (`wsHead` refuses fragmented control).
         if (this.fragOpcode >= 0) return false;
         this.fragOpcode = opcode;
-        this.frags = [payload];
-        this.fragBytes = payload.length;
+        this.frags.push(payload);
       } else {
         // A data frame may not preempt an in-flight fragmented message; control frames
         // interleave freely (RFC 6455 §5.4).

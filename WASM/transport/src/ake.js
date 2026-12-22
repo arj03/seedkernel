@@ -69,7 +69,7 @@ const DOMAIN_CHANNEL = utf8Encode("seedkernel-channel-id-v1\0");
 
 // This suite's policy constants; the host never reads them.
 const REJECT_AFTER_EPOCHS = 1 << 16; // ratchets per direction before the link retires
-const MAX_QUEUE_BYTES = 1024 * 1024; // pre-auth send buffer byte budget (drop-oldest)
+const MAX_QUEUE_BYTES = 1024 * 1024; // pre-auth send buffer byte budget (`Link.send`)
 // The keepalive records, never handed up: an ask, which the peer answers. An accept asks
 // once authenticated, so each end learns its peer answers; from then on either end asks
 // when its line goes idle (`Link.lookAtLine`). Not traffic to the idle clock.
@@ -284,6 +284,8 @@ class Link {
     this.onFrame = spec.onFrame;
     // Called the moment the link closes, before its teardown runs.
     this.onClose = spec.onClose;
+    // Called with each frame the pre-auth queue drops (`send`).
+    this.onDrop = spec.onDrop;
     // A dial presents the peer's secret; an accept takes the first of its own that its msg1
     // opens under (§12.6.3).
     this.contactSecret = spec.linkSecret ?? null;
@@ -326,7 +328,7 @@ class Link {
     this.lastSeen = 0;        // when anything last crossed, for the idle window
     this.heardAt = 0;         // when the peer last showed it is there (`lookAtLine`)
     this.keepsAlive = false;  // the peer answers keepalives
-    this.lastLook = null;     // the channel's backlog as `lookAtLine` last saw it
+    this.lastLook = null;     // the channel's backlog as `lookAtLine` saw it since `heardAt`
     this.sendKey = null;
     this.recvKey = null;
     // A channel that carries the handshake in its own (quic.js) seals every packet under the
@@ -455,7 +457,8 @@ class Link {
    *  backlog that drained since the last look is the peer taking bytes, as good as hearing
    *  from it. An empty one, or one the host would not report, is an idle line, which asks;
    *  one still waiting for the wire asks nothing, since the ask would wait behind it. Twice
-   *  `linkKeepaliveMs` without either drops the link. */
+   *  `linkKeepaliveMs` without either drops the link, but never at the first look: an end
+   *  whose own wake came late has not asked yet. */
   async lookAtLine() {
     let line = null;
     try { line = await this.channel.backlog(); } catch { /* no news */ }
@@ -464,12 +467,11 @@ class Link {
     this.lastLook = line;
     if (line && last && last.held > 0 && line.left > last.left) {
       this.heardAt = now();
-    } else if (now() - this.heardAt >= 2 * linkKeepaliveMs) {
+    } else if (last && now() - this.heardAt >= 2 * linkKeepaliveMs) {
       this.timedOut = true;
       this.abort();
-    } else if (!line || line.held === 0) {
-      this.send(ASK);
     }
+    if (!line || line.held === 0) this.send(ASK);
   }
 
   /** Traffic in either direction: resets the idle clock and the limiter's eviction order. */
@@ -497,9 +499,13 @@ class Link {
     }
     this.queue.push(frame);
     this.queuedBytes += frame.length;
-    // Drop-oldest past either bound, keeping the newest.
-    while ((this.queuedBytes > MAX_QUEUE_BYTES || this.queue.size > maxPreAuthQueueSlices) && this.queue.size > 1) {
-      this.queuedBytes -= this.queue.shift().length;
+    // Drop-oldest past either bound, keeping the newest. A frame's worth always fits, which is
+    // what a relayed peer is handed at a time (router.js `pumpRelayed`).
+    const room = Math.max(MAX_QUEUE_BYTES, maxFrameBytes);
+    while ((this.queuedBytes > room || this.queue.size > maxPreAuthQueueSlices) && this.queue.size > 1) {
+      const lost = this.queue.shift();
+      this.queuedBytes -= lost.length;
+      this.onDrop(lost);
     }
   }
 
@@ -937,6 +943,7 @@ class Link {
   /** A record's plaintext. */
   received(pt) {
     this.heardAt = now();
+    this.lastLook = null;
     if (isKeepalive(pt)) {
       if (pt[0] === ASK[0]) this.send(ANSWER);
       if (!this.keepsAlive && linkKeepaliveMs > 0) {

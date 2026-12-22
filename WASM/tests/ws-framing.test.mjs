@@ -63,14 +63,16 @@ const guestSrc =
     MAX_HANDSHAKE_FRAME_BYTES, MAX_WS_HANDSHAKE, headerValue,
   };`;
 
-/** How many times a sandbox's framers have asked the host for entropy. */
+/** How many times a sandbox's framers have asked the host for entropy, and called ws.wasm. */
 let entropyDraws = 0;
+let moduleCalls = 0;
 
 function newSandbox(arrayType = Uint8Array) {
   const sandbox = {
     Uint8Array: arrayType, TextEncoder, TextDecoder, Promise, RegExp, console,
     host: { call: (id, req) => {
       if (id !== "ws") throw new Error(`ws-framing harness: unexpected host.call id ${id}`);
+      moduleCalls++;
       // The realm lays a call's parts back to back (realm.c).
       return Promise.resolve(wsRawCall(Array.isArray(req) ? concat(req) : req));
     } },
@@ -122,8 +124,8 @@ function concat(parts) {
 }
 
 /** A fresh, already-upgraded server framer: the role that reads a stranger's masked
- *  frames over a live connection. */
-async function serverAfterUpgrade() {
+ *  frames over a live connection, or with `raised` those of a peer that has proved itself. */
+async function serverAfterUpgrade(raised = false) {
   const { framer, outbox } = makeFramer(false);
   const enc = new TextEncoder();
   const head = "GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
@@ -134,6 +136,7 @@ async function serverAfterUpgrade() {
   ok(outbox.length === 1 && /^HTTP\/1\.1 101/.test(new TextDecoder().decode(outbox[0])), "server answered the upgrade");
   delivered.length = 0;
   outbox.length = 0; // the upgrade response itself is not part of what a test below is checking
+  if (raised) framer.raiseCap();
   return { framer, outbox, delivered };
 }
 
@@ -191,10 +194,47 @@ async function run() {
     ok(keys.size === 64, "and each frame still has a key of its own");
   }
 
+  // ── a stranger's frames ───────────────────────────────────────────────────────────────
+
+  {
+    // A message before the cap is raised is one whole binary frame. A ping or a fragment is
+    // no message to refuse, so a read full of them would cost a module call each, and a
+    // stranger could hold the realm with a few bytes a frame.
+    const none = new Uint8Array(0);
+    const kinds = {
+      ping: await client.frame(WS.WS_OP_PING, none),
+      pong: await client.frame(WS.WS_OP_PONG, none),
+      fragment: withFin(await client.frame(WS.WS_OP_BINARY, none), false),
+      continuation: withFin(await client.frame(WS.WS_OP_CONT, none), false),
+    };
+    for (const [kind, frame] of Object.entries(kinds)) {
+      const { framer, outbox, delivered } = await serverAfterUpgrade();
+      const before = moduleCalls;
+      const r = await framer.push(concat(Array(1000).fill(frame)), (p) => delivered.push(p));
+      ok(r === false && delivered.length === 0, `a stranger's ${kind} is refused`);
+      ok(moduleCalls === before && outbox.length === 0, `and a thousand cost no module call and no answer (${moduleCalls - before} calls)`);
+    }
+  }
+
+  {
+    // Fragments are gathered as they come, so what a message holds is its bytes: empty ones
+    // hold nothing, and thousands of tiny ones are no pile of objects under the byte cap.
+    const { framer, delivered } = await serverAfterUpgrade(true);
+    const cont = async (body, fin) => withFin(await client.frame(WS.WS_OP_CONT, body), fin);
+    const empty = await cont(new Uint8Array(0), false), tiny = await cont(payload(1, 5), false);
+    const start = withFin(await client.frame(WS.WS_OP_BINARY, payload(3)), false);
+    const r = await framer.push(concat([start, ...Array(2000).fill(empty), ...Array(2000).fill(tiny)]), (p) => delivered.push(p));
+    ok(r === true && framer.frags.list.length === 1 && framer.frags.bytes === 2003,
+      `4,000 empty and one-byte fragments are held as one piece, got ${framer.frags.list.length}`);
+    await framer.push(await cont(payload(2, 7), true), (p) => delivered.push(p));
+    ok(delivered.length === 1 && bytesEq(delivered[0], concat([payload(3), new Uint8Array(2000).fill(5), payload(2, 7)])),
+      "and make the message they were cut from");
+  }
+
   // ── structured frame sequences ────────────────────────────────────────────────────────
 
   {
-    const { framer, delivered } = await serverAfterUpgrade();
+    const { framer, delivered } = await serverAfterUpgrade(true);
     const a = payload(50, 1), b = payload(60, 2);
     const part1 = withFin(await client.frame(WS.WS_OP_BINARY, a), false);
     const part2 = await client.frame(WS.WS_OP_CONT, b); // CONT is always the final fragment here, fin=1 already
@@ -204,7 +244,7 @@ async function run() {
   }
 
   {
-    const { framer, outbox, delivered } = await serverAfterUpgrade();
+    const { framer, outbox, delivered } = await serverAfterUpgrade(true);
     const a = payload(20, 3), b = payload(20, 4), pingBody = payload(5, 9);
     const part1 = withFin(await client.frame(WS.WS_OP_BINARY, a), false);
     const ping = await client.frame(WS.WS_OP_PING, pingBody);
@@ -235,7 +275,7 @@ async function run() {
   }
 
   {
-    const { framer, delivered } = await serverAfterUpgrade();
+    const { framer, delivered } = await serverAfterUpgrade(true);
     const orphan = await client.frame(WS.WS_OP_CONT, payload(10));
     const r = await framer.push(orphan, (p) => delivered.push(p));
     ok(r === false, "an orphan continuation frame closes the link");
@@ -246,7 +286,7 @@ async function run() {
     // A second data frame preempting an open fragment, both as another fragment start
     // (fin=false) and as a whole message (fin=true); RFC 6455 §5.4 forbids either.
     for (const secondFin of [false, true]) {
-      const { framer, delivered } = await serverAfterUpgrade();
+      const { framer, delivered } = await serverAfterUpgrade(true);
       const part1 = withFin(await client.frame(WS.WS_OP_BINARY, payload(10)), false);
       const secondRaw = await client.frame(WS.WS_OP_BINARY, payload(10, 5));
       const second = withFin(secondRaw, secondFin);
@@ -257,14 +297,14 @@ async function run() {
   }
 
   {
-    // Individually small, but their sum crosses the pre-`raiseCap` 8 KiB cap once
-    // reassembled: the cumulative `fragBytes` check, not the per-frame one.
-    const { framer, delivered } = await serverAfterUpgrade();
-    const half = WS.MAX_HANDSHAKE_FRAME_BYTES / 2 + 100;
+    // Each fits the cap, but their sum crosses it once reassembled: the cumulative check,
+    // not the per-frame one.
+    const { framer, delivered } = await serverAfterUpgrade(true);
+    const half = TEST_MAX_FRAME_BYTES / 2 + 100;
     const part1 = withFin(await client.frame(WS.WS_OP_BINARY, payload(half, 1)), false);
     const part2 = await client.frame(WS.WS_OP_CONT, payload(half, 2));
     const r = await framer.push(concat([part1, part2]), (p) => delivered.push(p));
-    ok(r === false, `two ${half}-byte fragments (sum > ${WS.MAX_HANDSHAKE_FRAME_BYTES}) close the link even though neither frame alone does`);
+    ok(r === false, `two ${half}-byte fragments (sum > ${TEST_MAX_FRAME_BYTES}) close the link even though neither frame alone does`);
     ok(delivered.length === 0, "the over-cap message was never delivered");
   }
 

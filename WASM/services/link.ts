@@ -169,6 +169,11 @@ class LinkOutboundOwner {
     private readonly releaseParent: (bytes: number, slices: number) => void,
   ) {}
 
+  /** How much of the node's outbound allowance it holds, by bytes or by writes. */
+  get share(): number {
+    return Math.max(this.charged / MAX_NODE_OUTBOUND_QUEUE_BYTES, this.queued.size / MAX_NODE_OUTBOUND_QUEUE_SLICES);
+  }
+
   /** Release what the platform drained since the last check: the adapter's backlog, where
    *  no `buffered` means nothing is retained past `send`. Links are ordered, so the backlog
    *  is a suffix of what was admitted; a partly drained head stays charged. */
@@ -327,14 +332,22 @@ export class TransportHost {
       && length <= MAX_NODE_OUTBOUND_QUEUE_BYTES - this.outboundBytes;
   }
 
-  private reserveOutbound(length: number): boolean {
+  /** Charge one write to the node's outbound allowance. Past it the link holding the most
+   *  goes, as a QUIC connection does in quic.c's heap, so peers that stop reading lose their
+   *  own links and never one holding less; `writer` is refused once none holds more. */
+  private reserveOutbound(length: number, writer: LinkOutboundOwner): boolean {
     if (!this.outboundFits(length)) {
       // Pull-based adapters report drain only when asked. Sweep the other links only on a
       // refusal, so a write never walks the whole table.
       for (const owner of this.links.values()) owner.reconcile();
     }
-    if (!this.outboundFits(length)) {
-      return false;
+    while (!this.outboundFits(length)) {
+      let most: [number, LinkOutboundOwner] | undefined;
+      for (const entry of this.links) {
+        if (entry[1].share > (most ? most[1] : writer).share) most = entry;
+      }
+      if (!most) return false;
+      this.dropLink(...most);
     }
     this.outboundSlices++;
     this.outboundBytes += length;
@@ -542,9 +555,9 @@ export class TransportHost {
       return 0;
     }
     const linkId = this.nextLinkId++;
-    const link = new LinkOutboundOwner(
+    const link: LinkOutboundOwner = new LinkOutboundOwner(
       channel,
-      (bytes) => this.reserveOutbound(bytes),
+      (bytes) => this.reserveOutbound(bytes, link),
       (bytes, slices) => this.releaseOutbound(bytes, slices),
     );
     this.links.set(linkId, link);

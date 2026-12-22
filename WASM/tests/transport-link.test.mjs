@@ -254,6 +254,29 @@ await test("a peer back after leaving without a goodbye is answered on its new l
   assert(bytesEqual(resp, Uint8Array.from([4, 5, 6])), "the answer comes back on the new link, not the dead one");
 });
 
+await test("an answer to a node's earlier run settles none of its next run's requests", async (keep) => {
+  // The peer sends a late answer on the link the node has now, so if each run numbered its
+  // requests alike, the first run's answer would settle the second run's request.
+  const fabric = new LoopbackChannels(), identity = generateKeyPair();
+  const waits = [300, 900];
+  const B = keep(await makeTransportHost({
+    channels: fabric.view(), listen: [{ label: "tcp", host: "loopback", port: 0 }],
+    onHostAnswer: (name, answer) => (name === "link/deliver" ? settle(waits.shift()).then(() => answer) : answer),
+  }));
+  const run = async () => {
+    const A = keep(await makeTransportHost({ channels: fabric.view(), identity }));
+    await A.addr(B.peerId, `tcp://loopback:${B.driver.portOf("tcp")}`);
+    await ready(A);
+    return A;
+  };
+  const first = await run();
+  void first.request(B.peerId, PROTO, Uint8Array.of(1)).catch(() => {});
+  await until(() => waits.length === 1, 2000, "B to have the first run's request");
+  first.shell.close();
+  const got = await (await run()).request(B.peerId, PROTO, Uint8Array.of(2));
+  assert(got.length === 1 && got[0] === 2, `the second run's request must get its own answer, got ${got}`);
+});
+
 await test("a request's deadline is the CALLER's, not a node-wide clock", async (keep) => {
   // Two requests to the same peer on one live link, with different deadlines: the short
   // one must settle on its own schedule. A node-wide silence clock would reset on any frame
@@ -926,6 +949,45 @@ await test("OUTBOUND QUEUE: authenticated encryption work is bounded", async (ke
     `an outbound queue overflow must be a local abort, got reason ${st.a.reason}`);
 });
 
+await test("OUTBOUND QUEUE: a request whose link closes rather than take it fails at once", async (keep) => {
+  // Two links to one peer, taking requests in turn, each with room for nine: the nineteenth
+  // closes the first. It went nowhere, so it must not wait on the second for an answer.
+  let stalled = false;
+  const held = Object.create(sodium);
+  Object.defineProperty(held, "aesGcmSeal", {
+    value: (...args) => (stalled ? new Promise(() => {}) : sodium.aesGcmSeal(...args)),
+  });
+  const cfg = { maxFrameBytes: 512 };
+  const st = keep(await upPair(undefined, { sodium: held, transportConfig: cfg }, { transportConfig: cfg }));
+  const second = wirePair({ addrA: "10.0.0.3", addrB: "10.0.0.4" });
+  await openPair(st.A, st.B, second);
+  await until(() => second[1].sent.length >= 2, 4000, "the second link to authenticate");
+  await settle(50);
+  stalled = true;
+  let failed = 0;
+  for (let i = 0; i < 19; i++) void st.A.requestAsHost(st.B.peerId, PROTO, new Uint8Array(400)).catch(() => { failed++; });
+  await settle(500);
+  assert(failed === 10, `the closed link's nine and the one it refused must fail at once, got ${failed}`);
+});
+
+await test("DIALING: a request the full queue drops fails at once, and the rest are answered", async (keep) => {
+  // Requests wait on a dial that is still handshaking, up to 2 MiB, and the oldest makes room
+  // for the newest. Its caller must hear so then, not when its deadline passes.
+  const chans = wirePair();
+  chans[1].hold(); // B's msg2, so the dial stays half-open
+  const st = keep(await linked(chans));
+  await until(() => chans[1].held.length === 1, 4000, "B to answer msg1");
+  const outcomes = [];
+  const asked = Array.from({ length: 3 }, (_, i) => st.A.requestAsHost(st.B.peerId, PROTO, new Uint8Array(900_000).fill(i))
+    .then((r) => { outcomes.push(r[0]); }, () => { outcomes.push(`${i} failed`); }));
+  await until(() => outcomes.length > 0, 1000, "the dropped request to fail");
+  await settle(100);
+  assert(outcomes.join() === "0 failed", `only the oldest is dropped, and only it settles, got ${outcomes}`);
+  chans[1].flush();
+  await Promise.all(asked);
+  assert(outcomes.slice(1).sort().join() === "1,2", `the others are answered once the link is up, got ${outcomes}`);
+});
+
 await test("IDLE: an authenticated link carrying no traffic is retired", async (keep) => {
   // The handshake deadlines stop applying once a link authenticates, so without an idle
   // clock a quiet link is held forever with its framer, session keys, timers and buffers.
@@ -965,6 +1027,23 @@ await test("KEEPALIVE: an accept whose dial stops answering drops the link too",
   st.chans[0].hold(); // A's writes go nowhere, and B's socket never closes
   await until(() => st.b.closed, 2000, "the unanswered accept to drop its link");
   assert(st.b.reason === "timeout", `an unanswered keepalive is a timeout, got ${st.b.reason}`);
+});
+
+await test("KEEPALIVE: an end that itself woke late asks before it drops a link", async (keep) => {
+  // A throttled tab or a stalled process hears nothing because it was not listening. Both
+  // ends run on this thread, so blocking it leaves both past twice the keepalive unasked.
+  const opts = { linkKeepaliveMs: 100, linkIdleTimeoutMs: 0 };
+  const st = keep(await upPair(undefined, opts, opts));
+  await settle(250);
+  for (let n = 0; n < 3; n++) {
+    const end = Date.now() + 300;
+    while (Date.now() < end) { /* no timer and no message runs */ }
+    await settle(150);
+  }
+  assert(!st.a.closed && !st.b.closed, `a live link is kept, got ${st.a.reason ?? st.b.reason}`);
+  st.chans[1].hold();
+  await until(() => st.a.closed, 2000, "a peer that then stops answering to be dropped");
+  assert(st.a.reason === "timeout", `for the keepalive it did not answer, got ${st.a.reason}`);
 });
 
 await test("KEEPALIVE: a draining backlog is the peer taking bytes, and a stuck one is not", async (keep) => {

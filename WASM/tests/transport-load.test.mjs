@@ -96,6 +96,32 @@ await test("a silent stranger costs NO asymmetric crypto", async () => {
   assert(dials.every((d) => !d.closed), "a silent stranger inside budget must be held, not refused");
 });
 
+await test("a stranger's tiny WebSocket frames cost nothing past the first", async () => {
+  // Every frame that reaches ws.wasm is a call the realm waits on, so ten thousand six-byte
+  // pings in one read would hold up every other link while they were unmasked and answered.
+  const factory = new InjectedChannels();
+  let calls = 0;
+  const s = keep(await makeTransportHost({ channels: factory, contactSecret: CONTACT, onHostCall: (name) => { if (name === "ws") calls++; } }));
+  for (const [kind, head] of [["ping", 0x89], ["fragment", 0x02]]) {
+    let deliver = null;
+    const sent = [];
+    factory.give({
+      stream: true, remoteAddr: "10.9.0.1", send: (b) => sent.push(b), buffered: () => 0, close() {},
+      resume() {}, onData: (cb) => { deliver = cb; }, onClose() {},
+    }, { listener: "ws" });
+    calls = 0;
+    deliver(new TextEncoder().encode("GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"));
+    await until(() => sent.length === 1, 2000, "the upgrade");
+    const frames = new Uint8Array(60_000);
+    for (let at = 0; at < frames.length; at += 6) frames.set([head, 0x80], at);
+    deliver(frames);
+    await sleep(100);
+    assert(calls === 1 && sent.length === 1, `ten thousand ${kind}s cost ${calls - 1} module calls and ${sent.length - 1} answers past the upgrade, want none`);
+  }
+  assert((await linkedPeers(s)).length === 0, "and the node still answers its host");
+});
+
 await test("a stranger who TRIES costs one AEAD open and nothing more", async () => {
   // A flood that bothers to send plausible bytes should not cost meaningfully more than
   // one that sends none. Verification of msg1 is a hash and a Poly1305 check; everything

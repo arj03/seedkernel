@@ -31,7 +31,7 @@ The file follows a link's life: Framing, Handshake, records (§12.6.1), half-ope
 ## Framing
 
 - **TCP**: each message is `[len u32][bytes]`.
-- **WebSocket**: RFC 6455 on the same TCP socket, one message per WebSocket message. A listener labelled `ws` speaks it; any other TCP listener speaks length framing.
+- **WebSocket**: RFC 6455 on the same TCP socket, one message per WebSocket message. A listener labelled `ws` speaks it; any other TCP listener speaks length framing. Until its caller has authenticated, a listener reads only whole binary messages: a ping or a fragment is a refusal, since a stranger could send them without end.
 - **WebRTC data channel**: a byte stream under the same `[len u32]` prefix, whatever the platform's message size.
 - **QUIC**: one stream each way (Direct paths).
 
@@ -130,7 +130,7 @@ A node bounds connections that have not authenticated, and every bound is local 
 - **A per-source cap spans all tiers and is not evictable**, so one source cannot push another out. A source is an IPv4 address or an IPv6 /64, since one machine is routinely given a whole /64.
 - **A proved msg1 is spent.** Its ephemeral key is remembered (a bounded, drop-oldest set) and a second sighting draws silence.
 - **Three deadlines**: one for msg1 to open, one for the rest of the handshake, and an idle timeout after which an authenticated link with no traffic either way is closed with the end-of-stream record.
-- **Keepalives.** The records `0xff` (ask) and `0xfe` (answer) are the link's own, and every ask is answered. An accept asks once authenticated, so both ends learn the other answers. From then on an end that has heard nothing from its peer for `linkKeepaliveMs` (15 s) looks at its outbound backlog: one that drained since its last look is the peer taking bytes, an empty one is an idle line and asks, and one still waiting asks nothing, since the ask would wait behind it. Twice `linkKeepaliveMs` without news drops the link. So either end finds a dead peer whatever carries the link, a slow but live one is kept, and a peer that predates keepalives is never held to them.
+- **Keepalives.** The records `0xff` (ask) and `0xfe` (answer) are the link's own, and every ask is answered. An accept asks once authenticated, so both ends learn the other answers. From then on an end that has heard nothing from its peer for `linkKeepaliveMs` (15 s) looks at its outbound backlog: one that drained since its last look is the peer taking bytes, an empty one is an idle line and asks, and one still waiting asks nothing, since the ask would wait behind it. Twice `linkKeepaliveMs` without news drops the link, unless that is the first look since the last news: an end that itself woke late asks before it gives up. So either end finds a dead peer whatever carries the link, a slow but live one is kept, and a peer that predates keepalives is never held to them.
 
 ## Requests
 
@@ -142,7 +142,7 @@ response  [0x01][corr u32][payload ..]
 control   [0x02][tag u8][body ..]
 ```
 
-- **A request names a protocol id**, never an app; the receiver routes it to whichever app claims that id (ARCHITECTURE §12.10) and attributes it to the authenticated sender. `corr` is the sender's correlation number. With `noReply` the receiver still delivers the request but sends no response, and `corr` is 0.
+- **A request names a protocol id**, never an app; the receiver routes it to whichever app claims that id (ARCHITECTURE §12.10) and attributes it to the authenticated sender. `corr` is the sender's correlation number, counted from a random start, so a late answer to a node's earlier run matches no request of its next. With `noReply` the receiver still delivers the request but sends no response, and `corr` is 0.
 - **A response** goes back on the link the request came in on, and is accepted only from the peer the request went to.
 - **An empty response is an answer**: no app claims the protocol, the app failed, the answer would not fit one frame, or the receiver had no room for the request. So a response is at least five bytes, and "nobody here serves that" stays distinct from an unreachable peer, which is no response at all.
 - **Control frames** are the transport's own messages and never reach an app: tag `0x00` asks the peer to close the relayed links a direct link replaced (Direct paths), and the letter tags are direct-path signals.
