@@ -336,6 +336,13 @@ class Udp {
     return new Promise((go) => { this.waiting.push(go); });
   }
 
+  /** The `turn` event: the link that waited longest goes on, and another is asked for while
+   *  more wait, since the host sends one however often it is asked. */
+  onTurn() {
+    this.waiting.shift()?.();
+    if (this.waiting.size > 0) callRetried(N_LINK_TURN, EMPTY);
+  }
+
   /** Listen for QUIC on the host's `udp` listener socket `id` (`QuicListener`). */
   async listenQuic(id) {
     let key;

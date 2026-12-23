@@ -36,7 +36,8 @@ export interface RawNet {
   pause(linkId: number, paused: boolean): void;
   /** Tear a link down; `graceful` flushes already-written bytes first. */
   close(linkId: number, graceful: boolean): void;
-  /** Send the occupant a `turn` event once the loop has taken what else is ready. */
+  /** Send the occupant a `turn` event once the loop has taken what else is ready: one,
+   *  however often it is asked before then. */
   turn(): void;
   /** A datagram socket on `port`, or on one the OS picks for 0, for the occupant's UDP paths
    *  (§12.7); its reads arrive as `datagrams` events. */
@@ -103,7 +104,7 @@ export function linkService(net: LinkBackend): ServiceHandlers<"link"> {
       net.status(payload.slice());
       return EMPTY;
     },
-    // -> (empty), and a `turn` event on a later turn of the host's loop.
+    // -> (empty), and one `turn` event on a later turn of the host's loop.
     "link/turn": () => {
       net.turn();
       return EMPTY;
@@ -269,6 +270,9 @@ export class TransportHost {
   private udp = newUdpSession();
   /** Binds in flight, which count toward MAX_UDP_SOCKETS. */
   private binding = 0;
+  /** A `turn` event is asked for and not yet sent. One at a time, as a realm has one wake,
+   *  or asking in a loop would fill the host's memory with timers. */
+  private turnDue = false;
   /** The ports the `udp` listeners took for the current occupant, in `listen` order. */
   private udpListening: Promise<number[]> = Promise.resolve([]);
 
@@ -451,7 +455,14 @@ export class TransportHost {
         // later turn; a racing callback is a no-op.
         queueMicrotask(() => this.channelClosed(linkId, link));
       },
-      turn: () => { setTimeout(() => this.tell(ev("turn")), 0); },
+      turn: () => {
+        if (this.turnDue) return;
+        this.turnDue = true;
+        setTimeout(() => {
+          this.turnDue = false;
+          this.tell(ev("turn"));
+        }, 0);
+      },
       udpBind: (port) => (this.available() ? this.bind(port) : Promise.resolve(NO_SOCKET)),
       udpSend: (batch) => {
         const raw = this.opts.datagrams;

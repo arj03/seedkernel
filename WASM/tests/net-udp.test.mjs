@@ -1341,7 +1341,7 @@ console.log("\nUDP: a node listening for QUIC, dialed at quic:// (§12.7)\n");
  *  OS picks, and that port. */
 async function quicListener(opts = {}) {
   const node = await makeTransportHost({
-    ...opts, datagrams: nodeRawDatagrams(), listen: [{ label: "quic", host: "0.0.0.0", port: 0, udp: true }],
+    datagrams: nodeRawDatagrams(), ...opts, listen: [{ label: "quic", host: "0.0.0.0", port: 0, udp: true }],
   });
   return { node, port: node.driver.portOf("quic") };
 }
@@ -1374,6 +1374,53 @@ await test("tiny records on a QUIC link are decoded a turn's worth at a time, al
   A.shell.close();
   assert(seen.length === N && seen.every((b, i) => b[0] === i), `every record in order, got ${seen.length}`);
   assert(turns > 0, "over more than one turn");
+});
+
+await test("several QUIC links with more to decode at once each get their turns", async (keep) => {
+  // What the listener hears is held back until every record is sent, and then comes as one
+  // read, so all four links wait for a turn together.
+  const raw = nodeRawDatagrams();
+  let held = null;
+  let hear;
+  const datagrams = {
+    ...raw,
+    bind: (deliver, ...rest) => {
+      hear = deliver;
+      return raw.bind((batch) => { if (held) held.push(batch); else deliver(batch); }, ...rest);
+    },
+  };
+  const { node: B, port } = await quicListener({ datagrams });
+  keep(B);
+  const LINKS = 4, N = 300;
+  const dialers = await Promise.all(Array.from({ length: LINKS }, async () => {
+    const A = keep(await makeTransportHost({ datagrams: nodeRawDatagrams() }));
+    await A.addr(B.peerId, `quic://127.0.0.1:${port}`);
+    await A.request(B.peerId, PROTO, Uint8Array.of(0));
+    return A;
+  }));
+  held = [];
+  await Promise.all(dialers.flatMap((A) => Array.from({ length: N }, () => A.sendNoReplyAsHost(B.peerId, PROTO, Uint8Array.of(1)))));
+  await settle();
+  const all = Buffer.concat(held);
+  held = null;
+  hear(all);
+  await until(async () => (await B.seen()).length === LINKS * (N + 1), 5000, "every record of every link");
+});
+
+await test("a transport that asks for turns without end is sent one at a time", async () => {
+  const driver = new TransportHost({ suppressLinkLog: true });
+  const net = driver.rawNet();
+  let turns = 0;
+  driver.activate(async () => {
+    // Asked for while one is entered, the next still comes.
+    if (++turns < 3) for (let i = 0; i < 1000; i++) net.turn();
+    return new Uint8Array(0);
+  });
+  for (let i = 0; i < 1000; i++) net.turn();
+  assert(turns === 0, "none within the turn that asked");
+  await settle();
+  driver.close();
+  assert(turns === 3, `one for each turn that asked, got ${turns}`);
 });
 
 await test("a node back at quic:// while its dead connection is still held is the only one routed to", async (keep) => {

@@ -618,7 +618,7 @@ function localClosed(linkId) {
 }
 
 /** The turn a link of this realm's own asked for (udp.js `nextTurn`). */
-entry("turn", () => { udp.waiting.shift()?.(); });
+entry("turn", () => { udp.onTurn(); });
 
 /** What the host's datagram sockets read since the last of these (udp.js). */
 entry("datagrams", (r) => { udp.onDatagrams(r); });
