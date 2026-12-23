@@ -7,8 +7,7 @@
 import { policyFromJson } from "./policy.js";
 import { FreshnessMarks, freshnessPathFor, moduleSet, type PureModuleLoader } from "./bundle.js";
 import { parseDest } from "../services/peer-addr.js";
-import { bootShell, type BootShellOptions, type Shell, type TransportOptions } from "./shell-core.js";
-import type { TransportHost } from "../services/link.js";
+import { bootShell, type BootResult, type BootShellOptions, type TransportOptions } from "./shell-core.js";
 import { engineSodium, type HostSodium, type SyncEngine } from "./sodium-engine.js";
 import type { RealmFactory } from "./realm-queue.js";
 import { engineRealms } from "./engine-realm.js";
@@ -49,12 +48,6 @@ export interface NodeSetup extends Pick<BootShellOptions, "identity" | "admit" |
   policyJson?: string;
 }
 
-/** Platform-owned channel integration kept beside the shell. */
-export interface NodeRuntime {
-  shell: Shell;
-  transport: TransportHost | null;
-}
-
 /** A host over one platform: what a node is built from. */
 export interface PlatformHost {
   /** This node's crypto, run on the engine table (sodium-engine.ts). */
@@ -63,7 +56,7 @@ export interface PlatformHost {
   createRealm: RealmFactory;
   /** Boot a node through `bootShell` (§12.9). The policy is parsed before anything is
    *  opened. */
-  standUp(cfg: NodeSetup): Promise<NodeRuntime>;
+  standUp(cfg: NodeSetup): Promise<BootResult>;
   /** A node's TCP sockets, on a platform that has them. The platform's datagrams the
    *  transport runs its UDP paths over are lent through `standUp` (§12.7). */
   channels(): TcpChannels;
@@ -259,7 +252,7 @@ export function platformHost({ bridge, fs: files, net, udp }: Platform): Platfor
   };
   const createRealm: RealmFactory = engineRealms(engine, hostParts.qjs);
 
-  async function standUp(cfg: NodeSetup): Promise<NodeRuntime> {
+  async function standUp(cfg: NodeSetup): Promise<BootResult> {
     const admit = cfg.admit ?? policyFromJson(cfg.policyJson);
     return bootShell({
       sodium, identity: cfg.identity, modules, admit,

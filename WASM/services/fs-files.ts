@@ -5,6 +5,7 @@
 import type { Fs, FsStat } from "./fs.js";
 import { FS_AVAILABLE_UNKNOWN } from "./fs.js";
 import { u8, type Bytes, type Maybe } from "../host/util.js";
+import { DEFAULT_MAX_OUTSTANDING_HOST_CALL_BYTES } from "../host/wasm-limits.js";
 
 /** Whole files by path, as a platform offers them. Only reading a file's bytes may wait;
  *  everything else answers in the call, since the freshness marks are written inside
@@ -58,10 +59,9 @@ function readOrNull(read: () => Maybe<Bytes | null>): Maybe<Uint8Array | null> {
 /** Marks a platform's temp files; `~` is outside the key charset. */
 const TMP_PREFIX = "~";
 
-/** No value is larger than one fs/put can carry (host/wasm-limits.ts
- *  DEFAULT_MAX_OUTSTANDING_HOST_CALL_BYTES), so a bigger file planted in the store is never
- *  read into memory. */
-const MAX_VALUE_BYTES = 16 << 20;
+/** No value is larger than one fs/put can carry, so a bigger file planted in the store is
+ *  never read into memory. */
+const MAX_VALUE_BYTES = DEFAULT_MAX_OUTSTANDING_HOST_CALL_BYTES;
 
 export class FilesFs implements Fs {
   /** Bytes stored, -1 until the first scan. */

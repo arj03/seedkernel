@@ -4,11 +4,12 @@
 // nothing about any app: every app arrives as a signed bundle (§12.4) whose author must
 // pass the policy.
 import { nodePlatform } from "./platform-node.js";
-import { platformHost, tcpChannels, type NodeRuntime, type NodeSetup } from "./platform.js";
+import { platformHost, tcpChannels, type NodeSetup } from "./platform.js";
+import type { BootResult } from "./shell-core.js";
 import { type ChannelFactory, type LocalChannels } from "../services/socket-seam.js";
 
 /** Assemble a node in this process through the host's own `standUp`. */
-export function bootNodeShell(opts: NodeSetup): Promise<NodeRuntime> {
+export function bootNodeShell(opts: NodeSetup): Promise<BootResult> {
   return platformHost(nodePlatform()).standUp(opts);
 }
 

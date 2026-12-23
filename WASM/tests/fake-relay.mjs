@@ -10,6 +10,7 @@
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
 import { readFileSync } from "node:fs";
+import { addr, transportOp, OpArgs, PROTO } from "./transport-harness.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const imp = (p) => import(pathToFileURL(join(root, p)).href);
@@ -81,6 +82,16 @@ const relayIdentity = (authority) => sodium.crypto_sign_seed_keypair(H(utf8("fak
  *  `ws://<key>[.<secret>]@authority`; `relay+` and it is a peer's address behind it. */
 export function relayUrl(authority = "relay", secret = null) {
   return `ws://${hex(relayIdentity(authority).publicKey)}${secret ? "." + hex(secret) : ""}@${authority}`;
+}
+
+/** Register `node` on the relay at `url`. */
+export const joinRelay = (node, url) => transportOp(node, new OpArgs("relay").text(url));
+
+/** Register both on `relay` and link `a` to `b` through it. */
+export async function relayLink(a, b, origin = relayUrl()) {
+  for (const n of [a, b]) await joinRelay(n, origin);
+  await addr(a, b.peerId, "relay+" + origin);
+  await a.request(b.peerId, PROTO, Uint8Array.of(0));
 }
 
 export class FakeRelay {

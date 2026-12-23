@@ -42,8 +42,8 @@ int QJS_TakeInterrupted(void);
    negative length marks one that is not ASCII) and then the payload. remaining_ms is what
    is left of the running segment, -1 for an unbounded one. The answer is packed as
    (len << 2) | kind: kind 0 parked (the embedder settles it later through R_Settle), 1
-   answered, 2 rejected, 3 refused (thrown at the call site). For 1 to 3, the bytes are the
-   first len bytes of the exchange buffer. */
+   answered, 3 refused (thrown at the call site). For 1 and 3, the bytes are the first len
+   bytes of the exchange buffer. */
 __attribute__((import_module("realm"), import_name("hostCall")))
 extern int32_t realm_host_call(double call_id, double remaining_ms, uint8_t *buf,
                                int32_t name_len, int32_t payload_len);
@@ -53,7 +53,7 @@ extern void realm_call_done(double id, const uint8_t *bytes, int32_t len);
 __attribute__((import_module("realm"), import_name("callFail")))
 extern void realm_call_fail(double id, const char *msg, int32_t len);
 
-enum { ANSWER_PARKED, ANSWER_BYTES, ANSWER_REJECT, ANSWER_THROW };
+enum { ANSWER_PARKED, ANSWER_BYTES, ANSWER_THROW = 3 };
 
 #define INTERRUPTED (-1)
 #define FIRST_BUF 4096
@@ -397,8 +397,6 @@ static JSValue host_call(JSContext *c, JSValueConst this_val, int argc, JSValueC
         /* Charged while it is copied in; a refused copy rejects with the reason. */
         refused = reserve(i, answer_len);
         v = refused ? JS_NewString(c, refused) : staged(answer_len);
-    } else if (kind == ANSWER_REJECT) {
-        v = JS_NewStringLen(c, (const char *)xbuf, answer_len);
     } else {
         v = throw_message(c, (const char *)xbuf, answer_len);
     }

@@ -1,6 +1,6 @@
 // Node's datagram sockets (datagrams.ts `RawDatagrams`): a `node:dgram` socket per bind,
 // dual-stack where the machine has IPv6. The Node platform hands them to the host
-// (host/platform-node.ts), which lends them to the UDP bundle (§12.7).
+// (host/platform-node.ts), which lends them to the transport (§12.7).
 import { createSocket, type Socket } from "node:dgram";
 import { lookup } from "node:dns";
 import { networkInterfaces } from "node:os";

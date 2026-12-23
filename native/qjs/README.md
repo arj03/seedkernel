@@ -8,8 +8,8 @@ script, and nothing more.
 ## Files
 
 - **`csrc/shim.c`** — the flat `QJS_*` ABI `qjs.go` and `value.go` drive, and the
-  execution deadline the guest realm's budget is built on (`QJS_SetDeadline` /
-  `QJS_TakeInterrupted`). The exports are an allowlist in `csrc/qjswasm.cmake`.
+  execution deadline `csrc/realm.c` builds the guest realm's budget on. The exports are an
+  allowlist in `csrc/qjswasm.cmake`.
 - **`csrc/deadline.patch`** — checks the deadline inside the built-ins and the compiler,
   whose loops the engine's own interrupt does not reach. Every `csrc/*.patch` is applied
   to the engine before the build.
@@ -18,7 +18,7 @@ script, and nothing more.
   buffer only, with the per-call work (arming the deadline, draining jobs, the
   host-call ledger) compiled in rather than interpreted.
 - **`qjs.wasm`** — the shim and the realm ABI linked against the engine, checked in
-  (~638 KiB), so a clone builds with nothing but Go and Node. The host blob carries it
+  (~637 KiB), so a clone builds with nothing but Go and Node. The host blob carries it
   (`WASM/scripts/build-host-blob.mjs`), and every target takes it from there.
 
 `./build-qjs.sh` rebuilds it: fetches quickjs-ng at the commit pinned in the script,
@@ -46,12 +46,11 @@ Upstream: https://github.com/quickjs-ng/quickjs (MIT)
   `QJS_RunJobs` drains the job queue. For a runtime created to track rejections,
   `QJS_RunJobs` also counts the promises still rejected with no handler once the queue
   is empty, and `QJS_TakeRejection` hands them over.
-- `QJS_SetDeadline(ns)` arms the interrupt handler for `ns` from now, `0` disarms; the
+- An `R_*` entry that runs guest code takes its deadline in ns from now, `0` for none; the
   module resolves it against its own monotonic clock, so the host passes a duration and
-  never has to share a clock origin. `QJS_TakeInterrupted()` reports whether the
-  deadline has fired since it was last asked, and clears the flag — the only way to
-  know, since an interrupt that lands in a promise-reaction job has its exception
-  consumed by the job loop rather than returned to whoever pumped it.
+  never has to share a clock origin. The entry answers -1 when the deadline fired, from a
+  flag the interrupt sets: an interrupt that lands in a promise-reaction job has its
+  exception consumed by the job loop rather than returned to whoever pumped it.
 - The module is a WASI reactor: `_initialize` runs once, at instantiation. Its shadow
   stack is 2 MiB, first in linear memory; the engine's own limit (its default, 1 MiB)
   throws well before the end of it.

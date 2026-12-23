@@ -10,9 +10,9 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { readFileSync } from "node:fs";
 import { importBuilt, testkit } from "./testkit.mjs";
-import { FakeRelay, relayUrl } from "./fake-relay.mjs";
+import { FakeRelay, joinRelay, relayLink, relayUrl } from "./fake-relay.mjs";
 import {
-  makeTransportHost, until, linkedPeers, transportOp, OpArgs, PROTO, generateKeyPair,
+  makeTransportHost, until, linkedPeers, routes, sortedIdentities, transportOp, OpArgs, PROTO,
 } from "./transport-harness.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -283,19 +283,6 @@ class FakeWebRtc {
   }
 }
 
-
-const joinRelay = (node, url) => transportOp(node, new OpArgs("relay").text(url));
-
-/** How `node` reaches each linked peer (`routes`): peer hex to whether the link is direct. */
-async function routes(node) {
-  const bytes = await transportOp(node, new OpArgs("routes"));
-  const out = new Map();
-  for (let off = 0; off + 33 <= bytes.length; off += 33) {
-    out.set(Buffer.from(bytes.slice(off, off + 32)).toString("hex"), bytes[off + 32] === 1);
-  }
-  return out;
-}
-
 /** A node whose sockets are the relay and the fake world, and nothing else. `made` lists
  *  the peer connections this node opened. */
 async function rtcNode(relay, world, opts = {}) {
@@ -305,19 +292,6 @@ async function rtcNode(relay, world, opts = {}) {
   const node = await makeTransportHost({ channels, ...opts });
   node.made = made;
   return node;
-}
-
-/** Nodes in key order, so a test knows which one offers (the smaller key). */
-function sortedIdentities(n) {
-  return Array.from({ length: n }, () => generateKeyPair())
-    .sort((a, b) => Buffer.compare(Buffer.from(a.publicKey), Buffer.from(b.publicKey)));
-}
-
-/** Register both on `relay` and link `a` to `b` through it. */
-async function relayLink(a, b, origin = relayUrl("relay")) {
-  for (const n of [a, b]) await joinRelay(n, origin);
-  await transportOp(a, new OpArgs("addr").blob(Buffer.from(b.peerId, "hex")).blob(new Uint8Array(32)).text("relay+" + origin));
-  await a.request(b.peerId, PROTO, Uint8Array.of(0));
 }
 
 await test("two nodes linked through the relay move to WebRTC", async (keep) => {
@@ -452,7 +426,7 @@ await test("negotiations are capped, and one that never connects is dropped on i
   const world = new FakeWebRtc();
   world.maybeConnect = () => {};
   const [small, ...rest] = sortedIdentities(3);
-  const A = keep(await rtcNode(relay, world, { identity: small, transportConfig: { maxRtcNegotiating: 1, rtcConnectTimeoutMs: 150 } }));
+  const A = keep(await rtcNode(relay, world, { identity: small, transportConfig: { maxDirectNegotiating: 1, directConnectTimeoutMs: 150 } }));
   const others = [];
   for (const identity of rest) others.push(keep(await rtcNode(relay, world, { identity })));
   for (const n of others) await relayLink(A, n);

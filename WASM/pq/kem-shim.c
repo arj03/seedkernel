@@ -74,8 +74,9 @@ EXPORT int mlkem768_decaps(uint8_t *ss, const uint8_t *ct, const uint8_t *sk)
   return mlk768_dec(ss, ct, sk) == 0;
 }
 
-/* Field widths, exported so callers can check them at load: a build against the
- * wrong parameter set should fail there, not act as a KEM for a different one. */
+/* Field widths, for an embedder that drives these exports directly. The transport guest
+ * reaches the module only through `handle` and checks its answers' widths instead
+ * (transport/src/ake.js), so a build for another parameter set fails there. */
 EXPORT int mlkem768_publickeybytes(void) { return MLKEM768_PUBLICKEYBYTES; }
 EXPORT int mlkem768_secretkeybytes(void) { return MLKEM768_SECRETKEYBYTES; }
 EXPORT int mlkem768_ciphertextbytes(void) { return MLKEM768_CIPHERTEXTBYTES; }

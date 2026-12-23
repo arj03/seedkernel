@@ -71,9 +71,9 @@ class Direct {
       throw new Error("transport: config iceServers must be an array of objects");
     }
     this.iceServers = iceServers;
-    this.maxNegotiating = policy("maxRtcNegotiating");
-    // How long a peer connection may take to open its data channel: ICE, DTLS and SCTP.
-    this.connectTimeoutMs = policy("rtcConnectTimeoutMs");
+    this.maxNegotiating = policy("maxDirectNegotiating");
+    // How long a path may take to open its data link: a UDP punch, or ICE, DTLS and SCTP.
+    this.connectTimeoutMs = policy("directConnectTimeoutMs");
     this.byPeer = new Map(); // peer hex to negotiation
     this.byCtl = new Map();  // negotiation link id to negotiation
     // Data links announced before `open` has recorded their negotiation.

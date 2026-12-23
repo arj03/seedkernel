@@ -1,8 +1,8 @@
 // seedkernel native loader (§12.9). It runs the host script in a host blob (hostblob.go)
-// on QuickJS, over the platform ABI (WASM/host/abi.ts): the module table (§3), files,
-// sockets, entropy, and the engine table realms and the host's crypto run on (engine.go).
-// Everything a node does is in the blob, the checks on its successor included; the loader
-// only chooses which blob boots (main). Pure Go, one static binary.
+// on QuickJS, over the platform ABI (WASM/host/abi.ts): files, sockets, entropy, AES-GCM
+// and SHA-256, and the engine table realms, private modules and the host's crypto run on
+// (engine.go). Everything a node does is in the blob, the checks on its successor
+// included; the loader only chooses which blob boots (main). Pure Go, one static binary.
 package main
 
 import (
@@ -111,7 +111,7 @@ func shutdown() {
 	qrt, qc, el, nh, uh = nil, nil, nil, nil, nil
 }
 
-// exposeBridge installs `bridge`, typed in host/platform.ts.
+// exposeBridge installs `bridge`, typed in host/abi.ts.
 func exposeBridge(qc *qjs.Context) {
 	b := qc.NewObject()
 

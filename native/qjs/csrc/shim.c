@@ -187,8 +187,6 @@ JSValue QJS_NewFloat64(JSContext *ctx, uint64_t bits)
     return JS_NewFloat64(ctx, d);
 }
 
-bool QJS_IsUndefined(JSValue v) { return JS_IsUndefined(v); }
-bool QJS_IsNull(JSValue v) { return JS_IsNull(v); }
 bool QJS_IsObject(JSValue v) { return JS_IsObject(v); }
 
 /* A conversion that throws returns the zero value and clears its own exception. Every entry

@@ -396,6 +396,22 @@ export async function linkedPeers(node) {
   return out;
 }
 
+/** How `node` reaches each linked peer (`routes`): peer hex to whether the link is direct. */
+export async function routes(node) {
+  const bytes = await transportOp(node, new OpArgs("routes"));
+  const out = new Map();
+  for (let off = 0; off + 33 <= bytes.length; off += 33) {
+    out.set(Buffer.from(bytes.slice(off, off + 32)).toString("hex"), bytes[off + 32] === 1);
+  }
+  return out;
+}
+
+/** Nodes in key order, so a test knows which one offers (the smaller key). */
+export function sortedIdentities(n) {
+  return Array.from({ length: n }, () => generateKeyPair())
+    .sort((a, b) => Buffer.compare(Buffer.from(a.publicKey), Buffer.from(b.publicKey)));
+}
+
 /** Add one peer to this node: where to reach it, and that peer's contact secret. It goes
  *  straight into the occupant's address book (the host keeps nothing), so a test that
  *  replaces the transport must add it again (§12.10). */

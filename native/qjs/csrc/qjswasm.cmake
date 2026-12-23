@@ -35,8 +35,6 @@ target_link_options(qjswasm PRIVATE
 
     "LINKER:--export=QJS_New"
     "LINKER:--export=QJS_UpdateStackTop"
-    "LINKER:--export=QJS_SetDeadline"
-    "LINKER:--export=QJS_TakeInterrupted"
     "LINKER:--export=QJS_RunJobs"
     "LINKER:--export=QJS_TakeRejection"
 
@@ -48,8 +46,6 @@ target_link_options(qjswasm PRIVATE
     "LINKER:--export=QJS_NewInt32"
     "LINKER:--export=QJS_NewInt64"
     "LINKER:--export=QJS_NewFloat64"
-    "LINKER:--export=QJS_IsUndefined"
-    "LINKER:--export=QJS_IsNull"
     "LINKER:--export=QJS_IsObject"
     "LINKER:--export=QJS_ToInt32"
     "LINKER:--export=QJS_ToInt64"

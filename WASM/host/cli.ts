@@ -11,8 +11,8 @@ import { parseHostPort } from "../services/peer-addr.js";
 import type { ListenAddress, LocalChannels } from "../services/socket-seam.js";
 import { controlInvoke, controlServes, serveControl } from "./control.js";
 import { DEFAULT_DIR } from "./abi.js";
-import type { AppHandle, Shell } from "./shell-core.js";
-import type { NodeRuntime, NodeSetup } from "./platform.js";
+import type { AppHandle, BootResult, Shell } from "./shell-core.js";
+import type { NodeSetup } from "./platform.js";
 /** Where the node's 32-byte master seed lives when `--key` is omitted (§12.6.2b). */
 export const DEFAULT_KEY = "./seedkernel.key";
 
@@ -47,7 +47,7 @@ export interface CliHost extends CliFiles {
   /** Entropy and the subkey derivation's crypto (§12.6.2b). */
   sodium: SubkeyCrypto & { randombytes_buf(n: number): Uint8Array };
   /** Assemble a node on this platform through `bootShell`. */
-  standUp(cfg: NodeSetup): Promise<NodeRuntime>;
+  standUp(cfg: NodeSetup): Promise<BootResult>;
   /** The platform's local sockets, for the control endpoint; absent on a platform with none. */
   local?: LocalChannels;
   /** Check a host blob as this host's successor and keep it for the next start (§12.9);

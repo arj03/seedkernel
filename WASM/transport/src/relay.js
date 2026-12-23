@@ -104,9 +104,8 @@ class RelayConn {
   /** Resolves true once registered, false if the link goes first. A relay that takes longer
    *  than a handshake may to say so loses the link, or every dial through it would wait. */
   async ready() {
-    const d = Promise.withResolvers(), due = dueIn(handshakeTimeoutMs || Infinity);
-    core.readyWaiters.push({ check: () => this.registered || this.gone, d, due, answer: () => this.registered });
-    core.checkReady();
+    const d = Promise.withResolvers();
+    core.settleWhen(d, () => this.registered || this.gone, () => this.registered, handshakeTimeoutMs || Infinity);
     if (!(await d.promise) && this.link) this.link.abort();
     return this.registered;
   }

@@ -115,7 +115,7 @@ const requestTimeoutMs = policy("requestTimeoutMs");
 const handshakeTimeoutMs = policy("handshakeTimeoutMs");
 const unverifiedTimeoutMs = policy("unverifiedTimeoutMs");
 // Frames per direction between key ratchets; both ends must agree. The counter is a u32 in
-// the record nonce (ake.js `nonce`), so a longer epoch would wrap it and reuse a nonce.
+// the record nonce (ake.js `aeadHead`), so a longer epoch would wrap it and reuse a nonce.
 const rekeyAfterFrames = policy("rekeyAfterFrames");
 if (!Number.isInteger(rekeyAfterFrames) || rekeyAfterFrames < 1 || rekeyAfterFrames > 2 ** 32) {
   throw new Error("transport: config rekeyAfterFrames must be an integer from 1 to 2^32");
@@ -275,7 +275,7 @@ class Core {
   constructor() {
     this.connecting = new Map(); // peerId to Link[] (outbound, pre-auth)
     this.addrs = new Map();      // peerId to { dest, secret }: the address book
-    this.readyWaiters = [];      // [{check, d, due, answer}], one per ready(), dial or relay registration in flight
+    this.readyWaiters = [];      // what `settleWhen` still waits on
     this.dialing = new Map();    // peerId to in-flight dial, so concurrent senders share one
     this.limiter = new LinkLimiter(maxUnverified, maxPerSource, maxVerified, maxAuthed);
   }
@@ -462,26 +462,31 @@ class Core {
     return this.place(to, frame);
   }
 
+  /** Settle `d` with `answer()` once `check()` holds, or after `ms`. Whatever can make it
+   *  hold calls `checkReady`. */
+  settleWhen(d, check, answer, ms) {
+    if (check()) d.resolve(answer());
+    else this.readyWaiters.push({ d, check, answer, due: dueIn(ms) });
+  }
+
   /** Settle `d` once every known peer is authenticated, or the deadline passes. */
   ready(d, timeoutMs) {
     const targets = [...this.addrs.keys()].filter((p) => p !== ownId);
     for (const p of targets) void this.dial(p);
-    const allUp = () => targets.every((p) => router.linkCount(p) >= 1);
-    if (allUp()) { d.resolve(EMPTY); return; }
-    this.readyWaiters.push({ check: allUp, d, due: dueIn(Math.min(timeoutMs, readyCapMs)), answer: () => EMPTY });
+    this.settleWhen(d, () => targets.every((p) => router.linkCount(p) >= 1), () => EMPTY, Math.min(timeoutMs, readyCapMs));
   }
 
   /** Dial one peer and settle `d` with `[1]` once it is linked, else `[0]`: as soon as no
    *  dial to it is left, or at the deadline. */
   dialPeer(d, peerId, timeoutMs) {
     const linked = () => router.linkCount(peerId) >= 1;
-    const answer = () => Uint8Array.of(linked() ? 1 : 0);
-    if (linked()) { d.resolve(answer()); return; }
     // Not settled before the dial is under way: until then nothing is connecting yet.
-    const w = { check: linked, d, due: dueIn(Math.min(timeoutMs, readyCapMs)), answer };
-    this.readyWaiters.push(w);
+    let dialed = false;
+    this.settleWhen(d, () => linked() || (dialed && !this.connecting.has(peerId)),
+      () => Uint8Array.of(linked() ? 1 : 0), Math.min(timeoutMs, readyCapMs));
+    if (linked()) return;
     void this.dial(peerId).catch(() => {}).finally(() => {
-      w.check = () => linked() || !this.connecting.has(peerId);
+      dialed = true;
       this.checkReady();
     });
   }
@@ -680,7 +685,7 @@ entry("relay", (r) => {
   if (secret !== null && !hex32(secret)) throw new Error("transport: a relay secret must be 64 hex characters");
   const d = defer();
   let over = false;
-  core.readyWaiters.push({ check: () => over, d, due: dueIn(readyCapMs), answer: () => Uint8Array.of(relays.state()) });
+  core.settleWhen(d, () => over, () => Uint8Array.of(relays.state()), readyCapMs);
   // A failed attempt already shows in `relayState` (a redial is due), so it answers as one.
   void relays.join(url, secret === null ? null : fromHex(secret)).catch(() => {}).finally(() => {
     over = true;
