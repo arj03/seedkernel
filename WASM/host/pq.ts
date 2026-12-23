@@ -3,7 +3,7 @@
 // same `sodium` object as Ed25519 (sodium-engine.ts).
 //
 // The driver runs the module on the platform's engine table. The field widths below are
-// format constants of the suite (bundle.ts has its own copy); they are here so the driver
+// format constants of the suite; they are here so the driver
 // can check them against the module at load.
 //
 // One implementation on all three targets: the wasm is built from pinned mldsa-native

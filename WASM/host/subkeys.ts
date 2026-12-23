@@ -22,19 +22,21 @@ export interface Keypair {
   privateKey: Uint8Array;
 }
 
+/** The keypair `make` derives from `SHA-256(DOMAIN_subkey ‖ label ‖ secret)`. */
+function subkey(sodium: Pick<SubkeyCrypto, "sha256">, label: string, secret: Uint8Array,
+  make: (seed: Uint8Array) => Keypair): Keypair {
+  const seed = new Uint8Array(sodium.sha256(concatBytes([DOMAIN_SUBKEY, enc.encode(label), secret])));
+  const kp = make(seed);
+  seed.fill(0);
+  return kp;
+}
+
 /** Deterministic, so a node rebuilds its key at boot from the one secret it stores. The
  *  public half is the peer id and `HOST.identity`; the key signs the link slot's statements
  *  and an app's scoped `identity/sign`. */
 export function deriveNodeKey(sodium: SubkeyCrypto, master: Uint8Array): Keypair {
   if (master.length !== 32) throw new Error(`subkey: master seed must be 32 bytes (got ${master.length})`);
-  const seed = new Uint8Array(sodium.sha256(concatBytes([
-    DOMAIN_SUBKEY,
-    enc.encode("seedkernel-subkey-channel-v1\0"),
-    master,
-  ])));
-  const kp = sodium.crypto_sign_seed_keypair(seed);
-  seed.fill(0);
-  return kp;
+  return subkey(sodium, "seedkernel-subkey-channel-v1\0", master, (seed) => sodium.crypto_sign_seed_keypair(seed));
 }
 
 /** What deriving the identity's ML-DSA-65 half takes. */
@@ -51,12 +53,6 @@ export function deriveHybridKey(sodium: HybridSubkeyCrypto, identity: Keypair): 
   if (identity.privateKey.length !== 64) {
     throw new Error(`subkey: identity secret key must be 64 bytes (got ${identity.privateKey.length})`);
   }
-  const seed = new Uint8Array(sodium.sha256(concatBytes([
-    DOMAIN_SUBKEY,
-    enc.encode("seedkernel-subkey-mldsa-v1\0"),
-    identity.privateKey.subarray(0, 32),
-  ])));
-  const kp = sodium.ml_dsa65_keypair_from_seed(seed);
-  seed.fill(0);
-  return kp;
+  return subkey(sodium, "seedkernel-subkey-mldsa-v1\0", identity.privateKey.subarray(0, 32),
+    (seed) => sodium.ml_dsa65_keypair_from_seed(seed));
 }

@@ -1,6 +1,7 @@
 // App bundle format (§12.4): one signed body, manifest + guest + modules in manifest order.
 import { concatBytes, toHex, fromHex, isHex64, isRecord, enc, dec, errMessage, readU32BE, u8, type Bytes, type JsonValue, type JsonObject } from "./util.js";
 import { DOMAIN_MANIFEST, DOMAIN_MANIFEST_AUTHOR, SUITE_MANIFEST_HYBRID_PQ, HOST_SERVICES, isService, isHostNamespace } from "./domains.js";
+import { ML_DSA65_PK_LEN, ML_DSA65_SIG_LEN } from "./pq.js";
 import type { Keypair } from "./subkeys.js";
 import { moduleFootprintBytes, DEFAULT_MAX_BUNDLE_MODULES, DEFAULT_MAX_MODULE_MEMORY_BYTES } from "./wasm-limits.js";
 export type { JsonValue, JsonObject };
@@ -128,16 +129,12 @@ export function appScopeFor(appId: Uint8Array): string {
 const SUITE_LEN = 1;
 const PK_LEN = 32;
 const SIG_LEN = 64;
-// ML-DSA-65 widths, duplicated from pq.ts so the loader, which has no crypto, can still
-// parse the envelope.
-const ML_DSA_PK_LEN = 1952;
-const ML_DSA_SIG_LEN = 3309;
 // All keys, then all signatures, so a later suite can extend each run.
 const OFF_ED_PK = SUITE_LEN;
 const OFF_ML_PK = OFF_ED_PK + PK_LEN;
-const OFF_ED_SIG = OFF_ML_PK + ML_DSA_PK_LEN;
+const OFF_ED_SIG = OFF_ML_PK + ML_DSA65_PK_LEN;
 const OFF_ML_SIG = OFF_ED_SIG + SIG_LEN;
-const OFF_BODY = OFF_ML_SIG + ML_DSA_SIG_LEN;
+const OFF_BODY = OFF_ML_SIG + ML_DSA65_SIG_LEN;
 
 /** Module names: no `/`, so none collides with a host method. `validateManifest` checks
  *  collisions with local service ids. */

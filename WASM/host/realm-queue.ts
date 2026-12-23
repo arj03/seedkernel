@@ -66,21 +66,6 @@ export interface Realm {
 /** How a platform constructs its implementation of a confined realm. */
 export type RealmFactory = (opts: RealmOptions) => Promise<Realm>;
 
-/** The causal clock active while host code synchronously enters or resumes one realm.
- *  Nested entries restore their caller's clock, including when the inner one throws. */
-export class CausalContext {
-  private active: CausalClock | undefined;
-
-  get current(): CausalClock | undefined { return this.active; }
-
-  run<T>(clock: CausalClock | undefined, fn: () => T): T {
-    const previous = this.active;
-    this.active = clock;
-    try { return fn(); }
-    finally { this.active = previous; }
-  }
-}
-
 /** Monotonic milliseconds, since a wall-clock step would expire or extend every live
  *  deadline at once. The native host realm gets it from native/loop.go. */
 export const monotonicMs = (): number => performance.now();
@@ -164,17 +149,6 @@ export function createDeadlineQueue(): DeadlineQueue {
   };
 }
 
-/** The two queues one realm uses, and the teardown every realm-ending path must run. */
-export function createRealmDeadlines(): { hostCall: DeadlineQueue; entry: DeadlineQueue; disarmAll(): void } {
-  const hostCall = createDeadlineQueue();
-  const entry = createDeadlineQueue();
-  return {
-    hostCall,
-    entry,
-    disarmAll(): void { hostCall.disarmAll(); entry.disarmAll(); },
-  };
-}
-
 /** Settle a host call's `answer` through `settle`, unless the deadline passes first, in
  *  which case it settles with `message`. Exactly once either way: whoever removes the
  *  deadline from its queue wins.
@@ -182,8 +156,7 @@ export function createRealmDeadlines(): { hostCall: DeadlineQueue; entry: Deadli
  *  A callback instead of a racing promise, because every promise costs on the native loop.
  *  Expiry settles on a microtask because `add` can expire synchronously, inside the guest
  *  frame that issued the call, and settling re-enters the realm. */
-export function settleByDeadline(deadlines: { add(d: Deadline): void; drop(d: Deadline): boolean },
-  remainingMs: number, answer: Promise<Uint8Array>, message: string,
+export function settleByDeadline(deadlines: DeadlineQueue, remainingMs: number, answer: Promise<Uint8Array>, message: string,
   settle: (bytes: Uint8Array | null, error: unknown) => void): void {
   const at = deadlineAt(remainingMs);
   if (at === Infinity) {
@@ -210,7 +183,7 @@ export function settleByDeadline(deadlines: { add(d: Deadline): void; drop(d: De
  *  (this admission is a host call one made): entering then would nest in that frame and
  *  charge its clock, so the entry waits for a fresh turn, as it does behind another. */
 export function serializeCalls(
-  deadlines: { add(d: Deadline): void; drop(d: Deadline): void },
+  deadlines: DeadlineQueue,
   invoke: (payload: Parts, deadlineMs: number, causalClock: CausalClock | undefined, answer: Answer) => Invocation,
   notReady: () => Error | null,
   defaultDeadlineMs: number,
@@ -232,7 +205,6 @@ export function serializeCalls(
   const waiting = new Fifo<Entry>();
   let running: Entry | undefined;
   let pumping = false;
-  const settled = Promise.resolve();
 
   /** Settle the caller once and drop the borrowed payload, which an expired entry would
    *  otherwise hold until it reaches the front of the queue. */
@@ -248,7 +220,7 @@ export function serializeCalls(
   const pump = (): void => {
     if (pumping || running !== undefined || waiting.size === 0) return;
     pumping = true;
-    void settled.then(enterNext);
+    queueMicrotask(enterNext);
   };
   /** Pass the realm to the next entry. The deadline does this too, so a missing answer
    *  cannot hold it. */

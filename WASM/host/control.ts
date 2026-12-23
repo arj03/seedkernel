@@ -48,7 +48,7 @@ function reader(link: RawLink) {
       if (have < n) return null;
       const out = new Uint8Array(n);
       for (let at = 0; at < n;) {
-        const c = chunks.peek()!, k = Math.min(c.length - taken, n - at);
+        const c = chunks.at(0), k = Math.min(c.length - taken, n - at);
         out.set(c.subarray(taken, taken + k), at);
         at += k;
         taken += k;

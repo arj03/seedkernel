@@ -241,7 +241,7 @@ class ReqRes {
     if (!q) return;
     const room = router.relayedOnly(to) ? maxFrameBytes : maxOutboundQueueBytes / 2;
     while (q.waiting.size > 0) {
-      const p = this.pending.get(q.waiting.peek());
+      const p = this.pending.get(q.waiting.at(0));
       if (!p) {
         q.waiting.shift();
         continue;

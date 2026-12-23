@@ -31,33 +31,43 @@ export function createRealmTimers(
   budgetMs = DEFAULT_GUEST_DEADLINE_MS,
   clockDivisor = SELF_INITIATED_CLOCK_DIVISOR,
 ): RealmTimers {
-  let live: { timer: ReturnType<typeof setTimeout> | undefined; attempt: () => void } | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  /** The armed wake came due while one was in flight, and fires once that settles. */
+  let due = false;
   let firing = false;
   let disposed = false;
   let credit = budgetMs;
   let creditAt = monotonicMs();
-  const paced = budgetMs > 0;
   const accrue = (): void => {
     const now = monotonicMs();
-    const elapsed = now - creditAt;
+    credit = Math.min(budgetMs, credit + (now - creditAt) / clockDivisor);
     creditAt = now;
-    if (!(elapsed > 0)) return;
-    credit = Math.max(-budgetMs, Math.min(budgetMs, credit + elapsed / clockDivisor));
   };
   const newCausalClock = (): CausalClock => ({
     charge(ms) {
-      if (!(Number.isFinite(ms) && ms > 0)) return;
       accrue();
       credit = Math.max(-budgetMs, credit - ms);
     },
   });
   const clear = () => {
-    if (live?.timer !== undefined) clearTimeout(live.timer);
-    live = undefined;
+    clearTimeout(timer);
+    due = false;
+  };
+  /** Fire the wake, unless one is in flight or the pace holds it back. */
+  const attempt = (): void => {
+    due = firing;
+    if (firing) return;
+    accrue();
+    if (credit <= 0) {
+      timer = setTimeout(attempt, Math.min(0x7fffffff, Math.ceil((1 - credit) * clockDivisor)));
+      return;
+    }
+    firing = true;
+    void Promise.resolve(fire(wakeBody(), newCausalClock())).then(release, release);
   };
   const release = () => {
     firing = false;
-    if (live && live.timer === undefined) live.attempt();
+    if (due) attempt();
   };
   return {
     arm(ms) {
@@ -65,26 +75,7 @@ export function createRealmTimers(
       if (!Number.isInteger(ms) || ms < 0 || ms > 0x7fffffff)
         throw new Error("guest: wake requires a delay in 0..2147483647");
       clear();
-      /** Fire the wake, unless a newer arm replaced it, one is in flight, or the pace
-       *  holds it back. */
-      const attempt = (): void => {
-        if (live !== entry) return;
-        entry.timer = undefined;
-        if (firing) return;
-        accrue();
-        if (paced && credit <= 0) {
-          entry.timer = setTimeout(attempt, Math.min(0x7fffffff, Math.ceil((1 - credit) * clockDivisor)));
-          return;
-        }
-        live = undefined;
-        firing = true;
-        let handed: Promise<unknown> | void;
-        try { handed = fire(wakeBody(), newCausalClock()); } catch { handed = undefined; }
-        if (handed) void handed.then(release, release);
-        else release();
-      };
-      const entry: NonNullable<typeof live> = { timer: setTimeout(attempt, ms), attempt };
-      live = entry;
+      timer = setTimeout(attempt, ms);
     },
     clear,
     clearAll() { disposed = true; clear(); },

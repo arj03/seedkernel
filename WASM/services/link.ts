@@ -42,7 +42,7 @@ export interface RawNet {
    *  (§12.7); its reads arrive as `datagrams` events. */
   udpBind(port: number): Promise<DatagramSocket>;
   /** A turn's datagrams, by socket: `([socket u32][len u32]([host][port u16][len u16]
-   *  [bytes])*)*`, the host an address as the reads spell it or a name (datagrams.ts
+   *  [bytes])*)*`, the host an address as the reads spell it or a name (datagrams-node.ts
    *  `forEachDatagram`); one that fails is lost. */
   udpSend(batch: Uint8Array): void;
   udpClose(id: number): void;
@@ -186,7 +186,7 @@ class LinkOutboundOwner {
   /** Release what the platform drained since the last check: the adapter's backlog, where
    *  no `buffered` means nothing is retained past `send`. Links are ordered, so the backlog
    *  is a suffix of what was admitted; a partly drained head stays charged. */
-  private settle(): void {
+  settle(): void {
     const now = this.channel.buffered?.() ?? 0;
     let n = 0, bytes = 0;
     while (n < this.queued.size && this.charged - bytes - this.queued.at(n) >= now) {
@@ -215,9 +215,6 @@ class LinkOutboundOwner {
     this.settle();
     return this.charged;
   }
-
-  /** Reconcile platform progress before the node-wide parent admits another write. */
-  reconcile(): void { this.settle(); }
 
   releaseAll(): void {
     if (this.closed) return;
@@ -259,7 +256,6 @@ export class TransportHost {
   private readonly idOf = new WeakMap<RawLink, number>();
   private nextLinkId = 1;
   private call: TransportCall | null = null;
-  private closed = false;
   // One realm sits behind every link, so the inbound allowance is driver-wide: the read
   // in flight per link plus anything held for adapters that cannot pause.
   private inboundReadSlices = 0;
@@ -273,7 +269,6 @@ export class TransportHost {
   private udp = newUdpSession();
   /** Binds in flight, which count toward MAX_UDP_SOCKETS. */
   private binding = 0;
-  private readsDue = false;
   /** The ports the `udp` listeners took for the current occupant, in `listen` order. */
   private udpListening: Promise<number[]> = Promise.resolve([]);
 
@@ -284,7 +279,7 @@ export class TransportHost {
     this.opts = opts;
   }
 
-  available(): boolean { return !this.closed && this.call !== null; }
+  available(): boolean { return this.call !== null; }
 
   /** Bind a new occupant. The previous occupant's links are closed first, while nothing
    *  is bound, so no `linkClosed` reaches a realm on its way out. */
@@ -348,7 +343,7 @@ export class TransportHost {
     if (!this.outboundFits(length)) {
       // Pull-based adapters report drain only when asked. Sweep the other links only on a
       // refusal, so a write never walks the whole table.
-      for (const owner of this.links.values()) owner.reconcile();
+      for (const owner of this.links.values()) owner.settle();
     }
     while (!this.outboundFits(length)) {
       let most: [number, LinkOutboundOwner] | undefined;
@@ -397,7 +392,7 @@ export class TransportHost {
   /** Call the transport. The realm serializes invocations, so one link's bytes arrive in
    *  order. */
   private toTransport(event: OpArgs | Parts): Promise<Uint8Array> | null {
-    if (this.closed || !this.call) return null;
+    if (!this.call) return null;
     return this.call(event instanceof OpArgs ? event.split(HOST_CALLER) : event);
   }
 
@@ -415,10 +410,9 @@ export class TransportHost {
 
   /** The raw links of the `link` service; the shell adds `deliver` (§12.10). */
   rawNet(): RawNet {
-    const bound = () => this.call !== null;
     return {
       open: (dest) => {
-        if (!bound()) return NO_ROUTE;
+        if (!this.available()) return NO_ROUTE;
         const channel = this.opts.channels?.connect?.(dest) ?? null;
         if (!channel) return NO_ROUTE;
         // A full link table also means "no route".
@@ -427,7 +421,6 @@ export class TransportHost {
         return { linkId, stream: channel.stream === true };
       },
       send: (linkId, bytes) => {
-        if (!bound()) return 0;
         const link = this.links.get(linkId);
         if (!link || this.ending.has(link)) return 0;
         try { return link.send(bytes); }
@@ -439,10 +432,9 @@ export class TransportHost {
         }
       },
       pause: (linkId, paused) => {
-        if (bound()) this.links.get(linkId)?.pause(paused);
+        this.links.get(linkId)?.pause(paused);
       },
       close: (linkId, graceful) => {
-        if (!bound()) return;
         const link = this.links.get(linkId);
         if (!link || this.ending.has(link)) return;
         link.channel.close(graceful);
@@ -460,10 +452,10 @@ export class TransportHost {
         queueMicrotask(() => this.channelClosed(linkId, link));
       },
       turn: () => { setTimeout(() => this.tell(ev("turn")), 0); },
-      udpBind: (port) => (bound() ? this.bind(port) : Promise.resolve(NO_SOCKET)),
+      udpBind: (port) => (this.available() ? this.bind(port) : Promise.resolve(NO_SOCKET)),
       udpSend: (batch) => {
         const raw = this.opts.datagrams;
-        if (!bound() || !raw) return;
+        if (!raw) return;
         // The platform takes the batch whole, so its socket groups are checked here: each
         // within it, and from a socket this occupant holds; one that is not is left out. The
         // platform checks the datagrams inside a group.
@@ -534,23 +526,20 @@ export class TransportHost {
 
   /** The next event, once the last has been read, on a later turn. */
   private pumpReads(): void {
-    if (this.udp.busy || this.readsDue || this.udp.reads.size === 0) return;
-    this.readsDue = true;
+    const udp = this.udp;
+    if (udp.busy || udp.reads.size === 0) return;
+    udp.busy = true;
     // On a later microtask, so the reads that arrive in one platform callback go together.
     queueMicrotask(() => {
-      this.readsDue = false;
-      const udp = this.udp;
-      const next = udp.reads.shift();
-      if (!next || udp.busy) return;
-      // On a session since replaced this only updates what nothing reads any more.
+      const next = udp.reads.shift()!;
       const done = () => {
         udp.busy = false;
         udp.held -= next.bytes;
         this.pumpReads();
       };
-      const r = this.toTransport(next.args);
+      // A session since replaced has nobody to read it.
+      const r = udp === this.udp ? this.toTransport(next.args) : null;
       if (!r) { done(); return; }
-      udp.busy = true;
       void r.then(done, (err: unknown) => { this.reportOpError("datagrams", err); done(); });
     });
   }
@@ -745,11 +734,7 @@ export class TransportHost {
   /** Tear the driver down without the occupant's cooperation, which a wedged occupant
    *  could not give. */
   close(): void {
-    if (this.closed) return;
-    // First, so the closes below send no `linkClosed` into a dying realm.
-    this.closed = true;
-    this.call = null;
-    this.reset();
+    this.release();
     this.opts.channels?.close();
   }
 }

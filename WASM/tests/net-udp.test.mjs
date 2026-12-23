@@ -24,11 +24,11 @@ import {
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const imp = importBuilt(root);
 const { nodeRawDatagrams } = await imp("build/services/datagrams-node.js");
-const { forEachDatagram, ipv6Bytes } = await imp("build/services/datagrams.js");
+const { forEachDatagram, ipv6Bytes } = await imp("build/services/datagrams-node.js");
 const { guestOpFraming } = await imp("build/scripts/bundle-author.js");
 const { RTC_TAG } = await imp("build/services/net-rtc.js");
 const { combineChannels } = await imp("build/services/socket-seam.js");
-const { hostCryptoImports } = await imp("build/host/pure-module.js");
+const { hostCryptoImports } = await imp("build/host/module-table.js");
 const { readOp } = await imp("build/host/op-frame.js");
 const { MAX_LINK_READ_BYTES } = await imp("build/services/net-limits.js");
 const { randomBytes } = nodeCrypto;

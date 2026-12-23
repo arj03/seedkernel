@@ -2,9 +2,9 @@
 // on every target. A platform supplies only whole-file primitives (`RawFiles`); the key
 // store above them (space accounting, crash-temp cleanup) is here.
 
-import type { Fs, FsStat, MaybePromise } from "./fs.js";
+import type { Fs, FsStat } from "./fs.js";
 import { FS_AVAILABLE_UNKNOWN } from "./fs.js";
-import { u8, type Bytes } from "../host/util.js";
+import { u8, type Bytes, type Maybe } from "../host/util.js";
 
 /** Whole files by path, as a platform offers them. Only reading a file's bytes may wait;
  *  everything else answers in the call, since the freshness marks are written inside
@@ -14,9 +14,9 @@ export interface RawFiles {
   mkdir(dir: string): void;
   /** A whole file, or `null` when it is absent. One larger than `maxBytes`, or one that
    *  cannot be read, throws or rejects. */
-  read(path: string, maxBytes: number): MaybePromise<Bytes | null>;
+  read(path: string, maxBytes: number): Maybe<Bytes | null>;
   /** Up to `length` bytes of a file from `offset`, or `null` when it is absent. */
-  readRange(path: string, offset: number, length: number): MaybePromise<Bytes | null>;
+  readRange(path: string, offset: number, length: number): Maybe<Bytes | null>;
   /** Write a whole file atomically and readable by this user alone, through a sibling temp
    *  file whose name starts with `~`; a crash can leave that file behind. `durable` also
    *  flushes the file to disk before the rename and then, as best it can, the directory,
@@ -47,7 +47,7 @@ export interface SyncRawFiles extends RawFiles {
 }
 
 /** A read that fails, by throwing or rejecting, answers null, as an absent key does. */
-function readOrNull(read: () => MaybePromise<Bytes | null>): MaybePromise<Uint8Array | null> {
+function readOrNull(read: () => Maybe<Bytes | null>): Maybe<Uint8Array | null> {
   const out = (b: Bytes | null) => (b === null ? null : u8(b));
   try {
     const r = read();
@@ -101,11 +101,11 @@ export class FilesFs implements Fs {
     return withTemps ? names : names.filter((n) => !n.startsWith(TMP_PREFIX));
   }
 
-  get(key: string): MaybePromise<Uint8Array | null> {
+  get(key: string): Maybe<Uint8Array | null> {
     return readOrNull(() => this.files.read(this.path(key), MAX_VALUE_BYTES));
   }
   /** As `get`, a read that fails answers null. `length` is capped at what one call carries. */
-  read(key: string, offset: number, length: number): MaybePromise<Uint8Array | null> {
+  read(key: string, offset: number, length: number): Maybe<Uint8Array | null> {
     return readOrNull(() => this.files.readRange(this.path(key), offset, Math.min(length, MAX_VALUE_BYTES)));
   }
   put(key: string, bytes: Uint8Array): void {

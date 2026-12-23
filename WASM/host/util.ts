@@ -137,9 +137,6 @@ export class Fifo<T> {
 
   push(v: T): void { this.items.push(v); }
 
-  /** The front, still queued. Undefined only when empty. */
-  peek(): T | undefined { return this.head < this.items.length ? this.items[this.head] : undefined; }
-
   /** The i-th live entry, oldest first. Callers keep `i` below `size`; past it reads
    *  undefined. */
   at(i: number): T { return this.items[this.head + i]; }

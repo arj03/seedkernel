@@ -17,7 +17,7 @@ import {
 import { dec, enc, errMessage, type Parts } from "./util.js";
 import { CallBudget, guestPreamble, type Spend } from "./guest-seam.js";
 import {
-  CausalContext, createRealmDeadlines, monotonicMs, serializeCalls, settleByDeadline,
+  createDeadlineQueue, monotonicMs, serializeCalls, settleByDeadline,
   HOST_CALL_LATE, REALM_DISPOSED,
   type Answer, type CausalClock, type Invocation, type RealmFactory,
 } from "./realm-queue.js";
@@ -65,56 +65,63 @@ const HAND_OVER_BYTES = 16 * 1024;
 /** One invocation's execution record. Each host call keeps the record it was made under
  *  and resumes on it, since a deferred invocation outlives its entry (§12.3). */
 interface InvocationBudget extends Spend {
+  /** Its key in `invocations`; 0 for an entry nobody awaits. */
+  id: number;
   budgetMs: number;
   wallDeadline: number;
-  /** Who awaits this invocation's answer, until it is settled. */
+  /** The clock of the self-initiated work it belongs to, if any. */
+  causalClock?: CausalClock;
+  /** Who awaits this invocation's answer. */
   answer?: Answer;
   /** The guest answered it itself, rather than its deadline or a failure settling it, or
    *  it is a new turn after such an answer. */
   answered: boolean;
-  /** Fails this invocation while its answer is pending, answering whether it was. */
-  reject?: (err: Error) => boolean;
 }
 
 /** A realm factory over `engine`, running each realm on `qjs` (qjs.wasm). */
 export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
   return async (opts) => {
     const configuredMs = opts.deadlineMs ?? DEFAULT_GUEST_DEADLINE_MS;
-    const causalContext = new CausalContext();
     // The wall-clock deadlines (§12.3), one queue per tier.
-    const deadlines = createRealmDeadlines();
+    const hostCalls = createDeadlineQueue(), entries = createDeadlineQueue();
     let alive = true;
 
     // Callers awaiting an invocation's answer (§12.3), by invocation id. Removed on
     // settlement, so a late report finds nothing.
     const invocations = new Map<number, InvocationBudget>();
     let invocationSeq = 0;
-    const takeInvocation = (id: number) => {
-      const invocation = invocations.get(id);
-      invocations.delete(id);
-      return invocation;
+    /** Fail an invocation while its answer is pending, answering whether it was. */
+    const fail = (invocation: InvocationBudget, err: Error): boolean => {
+      if (!invocations.delete(invocation.id)) return false;
+      invocation.answer?.reject(err);
+      return true;
     };
     // An invocation ends one of two ways: the guest answers it (here, its only path), or
     // the host settles it (`fail`, `discard`). Only the first marks it answered.
     const guestAnswer = (id: number): Answer | undefined => {
-      const invocation = takeInvocation(id);
+      const invocation = invocations.get(id);
       if (!invocation) return undefined;
+      invocations.delete(id);
       invocation.answered = true;
       return invocation.answer;
+    };
+
+    const failAll = (err: Error): void => {
+      for (const invocation of invocations.values()) fail(invocation, err);
     };
 
     // The invocation whose code holds the thread, or last did.
     let active: InvocationBudget;
     // `deadlineMs` is positive or Infinity: the queue expires an entry before invoking it
     // with what is left, and every other caller passes the realm's validated ceiling.
-    const create = (deadlineMs = configuredMs, answered = false): InvocationBudget => {
-      return {
-        budgetMs: Math.min(configuredMs, deadlineMs),
-        wallDeadline: deadlineMs === Infinity ? Infinity : monotonicMs() + deadlineMs,
-        consumedMs: 0,
-        answered,
-      };
-    };
+    const create = (deadlineMs = configuredMs, causalClock?: CausalClock, answered = false): InvocationBudget => ({
+      id: 0,
+      budgetMs: Math.min(configuredMs, deadlineMs),
+      wallDeadline: deadlineMs === Infinity ? Infinity : monotonicMs() + deadlineMs,
+      consumedMs: 0,
+      causalClock,
+      answered,
+    });
 
     // ── the instance ─────────────────────────────────────────────────────────
     let inst!: EngineInstance;
@@ -154,8 +161,7 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
 
     // One entry into the realm under `budget`'s clock. realm.c arms the engine's interrupt
     // for what is left, so an overrun fails the invocation, not the realm.
-    const enter = (budget: InvocationBudget, causalClock: CausalClock | undefined,
-      entry: (deadlineNs: number) => number): number => {
+    const enter = (budget: InvocationBudget, entry: (deadlineNs: number) => number): number => {
       active = budget;
       const start = monotonicMs();
       const left = Math.min(budget.budgetMs - budget.consumedMs, budget.wallDeadline - start);
@@ -167,7 +173,7 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
         entered--;
         const elapsed = monotonicMs() - start;
         budget.consumedMs += elapsed;
-        causalClock?.charge(elapsed);
+        budget.causalClock?.charge(elapsed);
       }
       if (r >= 0) return r;
       if (r === INTERRUPTED) throw new Error(`guest realm: invocation deadline of ${budget.budgetMs}ms exceeded`);
@@ -179,28 +185,23 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
     // (a delivered request's reply, a chain of module calls) is a new turn (§12.3): on the
     // answered invocation's spent clock it would be cut off before it ran. Until the guest
     // answers, the invocation's own deadline bounds it.
-    const settle = (callId: number, bytes: Uint8Array | null, error: unknown,
-      budget: CallBudget, made: InvocationBudget): void => {
+    const settle = (callId: number, bytes: Uint8Array | null, error: unknown, made: InvocationBudget): void => {
       if (!alive) return;
-      const under = opts.ownTurns && made.answered ? create(configuredMs, true) : made;
-      causalContext.run(budget.causalClock, () => {
-        try {
-          let len = 0;
-          // An answer the heap has no room for fails the call: left parked, it would hold
-          // what waits on it, and the memory that keeps, for good.
-          try { if (bytes) len = stage(bytes, true); } catch (err) { bytes = null; error = err; }
-          if (!bytes) len = stage(enc.encode(errMessage(error)));
-          enter(under, budget.causalClock, (deadlineNs) => R_Settle(callId, bytes ? 1 : 0, len, deadlineNs));
-        } catch (err) {
-          // Interrupted or out of memory while resuming: guest code can't catch either, so
-          // nothing in the realm will settle what awaited this. The invocation that made the
-          // call may be answered already (a prefetch), which leaves the ones still open.
-          const failure = err instanceof Error ? err : new Error(String(err));
-          if (under.reject?.(failure)) return;
-          for (const invocation of invocations.values()) invocation.answer?.reject(failure);
-          invocations.clear();
-        }
-      });
+      const under = opts.ownTurns && made.answered ? create(configuredMs, made.causalClock, true) : made;
+      try {
+        let len = 0;
+        // An answer the heap has no room for fails the call: left parked, it would hold
+        // what waits on it, and the memory that keeps, for good.
+        try { if (bytes) len = stage(bytes, true); } catch (err) { bytes = null; error = err; }
+        if (!bytes) len = stage(enc.encode(errMessage(error)));
+        enter(under, (deadlineNs) => R_Settle(callId, bytes ? 1 : 0, len, deadlineNs));
+      } catch (err) {
+        // Interrupted or out of memory while resuming: guest code can't catch either, so
+        // nothing in the realm will settle what awaited this. The invocation that made the
+        // call may be answered already (a prefetch), which leaves the ones still open.
+        const failure = err instanceof Error ? err : new Error(String(err));
+        if (!fail(under, failure)) failAll(failure);
+      }
     };
 
     const imports: EngineImports = {
@@ -228,11 +229,11 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
             // The shared record, not a snapshot: concurrent calls charge the same spend.
             const made = active;
             // With no time left in the segment, this refuses.
-            const budget = new CallBudget(remainingMs < 0 ? Infinity : remainingMs, causalContext.current, made);
+            const budget = new CallBudget(remainingMs < 0 ? Infinity : remainingMs, made.causalClock, made);
             const result = opts.hostCall(name, bytes.subarray(nameBytes), budget);
             if (!(result instanceof Promise)) return (stage(result, true) << 2) | ANSWERED;
-            settleByDeadline(deadlines.hostCall, budget.remainingMs, result, HOST_CALL_LATE,
-              (answer, error) => settle(callId, answer, error, budget, made));
+            settleByDeadline(hostCalls, budget.remainingMs, result, HOST_CALL_LATE,
+              (answer, error) => settle(callId, answer, error, made));
             return PARKED;
           } catch (err) {
             return (stage(enc.encode(errMessage(err))) << 2) | REFUSED;
@@ -252,9 +253,9 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
     const discard = (reason = REALM_DISPOSED): void => {
       if (!alive) return;
       alive = false;
-      for (const invocation of invocations.values()) invocation.answer?.reject(new Error(reason));
-      invocations.clear();
-      deadlines.disarmAll();
+      failAll(new Error(reason));
+      hostCalls.disarmAll();
+      entries.disarmAll();
       inst.dispose();
     };
     inst = await engine(qjs, imports);
@@ -281,10 +282,10 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
         throw new Error("guest: the engine could not create a realm");
       }
       const preamble = stage(enc.encode(guestPreamble()));
-      enter(create(Infinity), undefined, () => R_Eval(preamble, 1, 0));
+      enter(create(Infinity), () => R_Eval(preamble, 1, 0));
       // Top level runs on a fresh budget too, or `for (;;) {}` would wedge the install.
       const len = stage(enc.encode(opts.source));
-      enter(create(), undefined, (deadlineNs) => R_Eval(len, 0, deadlineNs));
+      enter(create(), (deadlineNs) => R_Eval(len, 0, deadlineNs));
     } catch (err) {
       discard();
       throw err;
@@ -295,33 +296,25 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
     const invoke = (payload: Parts, deadlineMs: number, causalClock: CausalClock | undefined,
       answer: Answer): Invocation => {
       // Kept through every host-call settlement; a later entry gets its own.
-      const budget = create(deadlineMs);
-      const id = ++invocationSeq;
+      const budget = create(deadlineMs, causalClock);
+      const id = budget.id = ++invocationSeq;
       budget.answer = answer;
       invocations.set(id, budget);
-      const fail = (err: Error): boolean => {
-        const invocation = takeInvocation(id);
-        invocation?.answer?.reject(err);
-        return invocation !== undefined;
-      };
-      budget.reject = fail;
       let deferred = false;
-      causalContext.run(causalClock, () => {
-        try {
-          const len = stage(payload, true);
-          // Runs the entrypoint to its first await and drains the continuations it queued.
-          deferred = enter(budget, causalClock, (deadlineNs) => R_Invoke(id, len, deadlineNs)) === 1;
-        } catch (err) {
-          // Interrupt or engine fault: nothing inside will report. An answer already
-          // reported stands.
-          fail(err instanceof Error ? err : new Error(String(err)));
-        }
-      });
-      return { deferred, cancel: fail };
+      try {
+        const len = stage(payload, true);
+        // Runs the entrypoint to its first await and drains the continuations it queued.
+        deferred = enter(budget, (deadlineNs) => R_Invoke(id, len, deadlineNs)) === 1;
+      } catch (err) {
+        // Interrupt or engine fault: nothing inside will report. An answer already
+        // reported stands.
+        fail(budget, err instanceof Error ? err : new Error(String(err)));
+      }
+      return { deferred, cancel: (reason) => { fail(budget, reason); } };
     };
 
     return {
-      call: serializeCalls(deadlines.entry, invoke, () => (alive ? null : new Error(REALM_DISPOSED)),
+      call: serializeCalls(entries, invoke, () => (alive ? null : new Error(REALM_DISPOSED)),
         configuredMs, opts.ownTurns, () => entered > 0),
       dispose: () => discard(),
     };
