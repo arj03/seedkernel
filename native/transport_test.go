@@ -18,8 +18,7 @@ import (
 //
 // Only WebSocket framing is exercised here, which covers the full WS path: the raw Go byte
 // stream (tcp.go), the guest's WsFramer and the RFC 6455 codec in ws.wasm. The TCP
-// counterpart is asyncnet_test, and scripts/native-interop.sh covers both against real
-// Node nodes.
+// counterpart is asyncnet_test.
 //
 // The realm is the production one (boot() installs the primitives and evaluates the shared
 // bundle), so `standUp` is the function the binary boots through, not a separate harness.

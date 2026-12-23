@@ -18,7 +18,7 @@ script, and nothing more.
   buffer only, with the per-call work (arming the deadline, draining jobs, the
   host-call ledger) compiled in rather than interpreted.
 - **`qjs.wasm`** — the shim and the realm ABI linked against the engine, checked in
-  (~636 KiB), so a clone builds with nothing but Go and Node. The host blob carries it
+  (~638 KiB), so a clone builds with nothing but Go and Node. The host blob carries it
   (`WASM/scripts/build-host-blob.mjs`), and every target takes it from there.
 
 `./build-qjs.sh` rebuilds it: fetches quickjs-ng at the commit pinned in the script,

@@ -119,7 +119,7 @@ Native and Node:
 |---|---|
 | **Host blob** (`build/host.skb`), which the native and Node loaders run | 1.50&nbsp;MiB |
 | of which the host script (`build/host.js`) | 228&nbsp;KiB |
-| of which `qjs.wasm`, the realm engine, built for size | 636&nbsp;KiB |
+| of which `qjs.wasm`, the realm engine, built for size | 638&nbsp;KiB |
 | of which `libsodium.wasm` | 278&nbsp;KiB |
 | of which `mldsa65.wasm` | 16&nbsp;KiB |
 | of which the transport bundle (`build/transport.skb`): its guest, `ws.wasm`, `mlkem768.wasm` (12 KiB) and `quic.wasm` (235 KiB) | 372&nbsp;KiB |
