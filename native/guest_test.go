@@ -126,8 +126,11 @@ func TestGuestRealmEntryGettersNeverRun(t *testing.T) {
 
 // The engine checks the deadline between a guest's steps, and csrc/deadline.patch inside the
 // built-ins whose work has no bound: a length the guest made up, a near miss at every place
-// of a long string, a big number multiplied over and over. Each ends at the deadline, and
-// the realm goes on. In a child for the same reason as the tests above.
+// of a long string, a big number multiplied over and over, and code to compile, where a name
+// looks through every variable in scope, a parenthesis is read ahead to its end, an eval
+// takes in every variable around it, and a jump made shorter moves all the code behind it.
+// Each ends at the deadline, and the realm goes on. In a child for the same reason as the
+// tests above.
 func TestGuestRealmBuiltinsEndAtTheDeadline(t *testing.T) {
 	const marker = "SEEDKERNEL_TEST_GUEST_BUILTINS"
 	if os.Getenv(marker) == "1" {
@@ -140,6 +143,7 @@ func TestGuestRealmBuiltinsEndAtTheDeadline(t *testing.T) {
 			sparse.length = 7e6;
 			const typed = Object.defineProperty(new Uint8Array(8), "length", { value: huge.length });
 			const hay = "a".repeat(2e6), needle = "a".repeat(1e6) + "b", n = 1n << 30000n;
+			const names = Array.from({ length: 2e4 }, (_, i) => "a" + i).join();
 			const runs = [
 			  () => [].reverse.call(huge),
 			  () => [].concat({ ...huge, [Symbol.isConcatSpreadable]: true }),
@@ -148,13 +152,17 @@ func TestGuestRealmBuiltinsEndAtTheDeadline(t *testing.T) {
 			  () => hay.lastIndexOf(needle),
 			  () => { for (;;) n * n; },
 			  () => { for (;;) try { host.call("x", sparse); } catch {} },
+			  () => new Function("let " + names + ";" + "a0;".repeat(4e5)),
+			  () => new Function("(".repeat(200) + "a,".repeat(1e6) + "a" + ")".repeat(200)),
+			  () => new Function("let " + names + ";" + "() => eval('');".repeat(300)),
+			  () => new Function("a", ("if (a) {" + "a;".repeat(40) + "}").repeat(2e4)),
 			];
 			function onHost(arg) {
 			  const run = runs[arg[arg.length - 1]];
 			  if (run) run();
 			  return new Uint8Array([run ? 1 : 8]);
 			}
-		`, 100)
+		`, 200)
 		for i := byte(0); ; i++ {
 			out, err := realmCall("op", []byte{i})
 			if bytes.Equal(out, []byte{8}) && err == nil {

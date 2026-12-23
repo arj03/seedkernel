@@ -10,15 +10,16 @@ script, and nothing more.
 - **`csrc/shim.c`** — the flat `QJS_*` ABI `qjs.go` and `value.go` drive, and the
   execution deadline the guest realm's budget is built on (`QJS_SetDeadline` /
   `QJS_TakeInterrupted`). The exports are an allowlist in `csrc/qjswasm.cmake`.
-- **`csrc/*.patch`** — applied to the engine before the build, if there are any.
+- **`csrc/deadline.patch`** — checks the deadline inside the built-ins and the compiler,
+  whose loops the engine's own interrupt does not reach. Every `csrc/*.patch` is applied
+  to the engine before the build.
 - **`csrc/realm.c`** — the realm ABI (`R_*`) a guest realm is driven through from
   JS over the engine table (`WASM/host/engine-realm.ts`): numbers and one exchange
   buffer only, with the per-call work (arming the deadline, draining jobs, the
   host-call ledger) compiled in rather than interpreted.
 - **`qjs.wasm`** — the shim and the realm ABI linked against the engine, checked in
-  (~635 KiB). The host blob carries it (`WASM/scripts/build-host-blob.mjs`), and
-  `npm run build` copies it to `WASM/browser/` for the JS targets, so a clone builds
-  with nothing but Go and Node.
+  (~636 KiB), so a clone builds with nothing but Go and Node. The host blob carries it
+  (`WASM/scripts/build-host-blob.mjs`), and every target takes it from there.
 
 `./build-qjs.sh` rebuilds it: fetches quickjs-ng at the commit pinned in the script,
 applies the patches, compiles `csrc/` against it with wasi-sdk, and installs the
