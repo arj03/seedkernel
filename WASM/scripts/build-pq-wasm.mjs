@@ -5,7 +5,8 @@
 // The wasm has no imports: randomness and context are shim arguments and memcpy/memset
 // are compiled in, with no libc, so no WASI, emscripten or per-host glue.
 //
-// Requires clang with a wasm32 target (no sysroot or emsdk; `apt install clang lld`). On
+// Requires clang with a wasm32 target and binaryen's wasm-opt (no sysroot or emsdk; `apt
+// install clang lld binaryen`), whose versions decide the bytes that come out. On
 // Windows the compiler runs in WSL (as native/gorun.sh does for Go), since the artifact
 // must be byte-identical everywhere (§12.4). Set CC to use a native compiler.
 import { execFileSync } from "node:child_process";
@@ -71,13 +72,19 @@ export function buildPqWasm(cfg) {
   // the command line Node builds, and the config define contains quotes the preprocessor
   // needs, which only survive inside one pre-quoted string.
   const native = process.env.CC ?? (process.platform === "win32" ? null : "clang");
-  if (native) {
-    execFileSync(native, args, { stdio: "inherit" });
-  } else {
-    const cmd = ["clang", ...args.map(toWslPath)]
-      .map((a) => `'${a.replace(/'/g, `'\\''`)}'`)
-      .join(" ");
-    execFileSync("wsl", ["bash", "-lc", cmd], { stdio: "inherit" });
-  }
+  const run = (tool, argv) => {
+    if (native) {
+      execFileSync(tool, argv, { stdio: "inherit" });
+    } else {
+      const cmd = [tool, ...argv.map(toWslPath)]
+        .map((a) => `'${a.replace(/'/g, `'\\''`)}'`)
+        .join(" ");
+      execFileSync("wsl", ["bash", "-lc", cmd], { stdio: "inherit" });
+    }
+  };
+  // clang runs wasm-opt on what it links, and without one skips it silently and writes a
+  // different file, so a missing one fails here, before `out` is written.
+  run("wasm-opt", ["--version"]);
+  run(native ?? "clang", args);
   console.log(`wrote ${statSync(out).size} bytes -> ${cfg.out}`);
 }

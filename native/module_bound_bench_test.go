@@ -1,6 +1,6 @@
 package main
 
-// What the §4.3 module-call bound costs, which decided it should be on by default (§14.1).
+// What the §4.3 module-call bound costs, which decided it should be on by default (§14).
 // Arming a runtime compiles a termination check into every loop of every module on it,
 // and this measures that check on real wasm: the host's ML-DSA-65 verifier and, opt-in,
 // seedstore's Reed-Solomon codec, an installed app module and so the kind of code the bound
@@ -10,7 +10,7 @@ package main
 //	SEEDSTORE_CODEC=/path/to/seedstore/WASM/build/codec.wasm go test -run x -bench BenchmarkBound ./...
 //
 // Both configurations run in one process, so the comparison is not across two builds. The
-// ratio between them is the number §14.1 quotes, and the one to re-measure after any wazero
+// ratio between them is what the bound costs, and the number to re-measure after any wazero
 // upgrade: the native binary runs a patched wazero whose termination check is inline instead
 // of an exit into Go (see the go.mod replace), and this bench checks that patch still pays.
 

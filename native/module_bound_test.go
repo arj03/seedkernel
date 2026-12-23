@@ -1,7 +1,7 @@
 package main
 
 // The §4.3 bound in practice: a module that never returns holds the thread it runs on,
-// and only the deadline ends it (§14.1). These tests check the bound fires, and that the
+// and only the deadline ends it (§14). These tests check the bound fires, and that the
 // killed module's next call runs on a fresh instance.
 //
 // Two wedges, because a module can fail to return in two places: its `handle` (the call,
