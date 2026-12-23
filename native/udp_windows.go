@@ -32,6 +32,18 @@ func gsoCapable(conn *net.UDPConn) bool {
 
 func enableGRO(*net.UDPConn) bool { return false }
 
+// dontFragment has a datagram past the path's MTU lost, not fragmented: a path MTU probe
+// that crossed in fragments would count as one that fit.
+func dontFragment(conn *net.UDPConn) {
+	const dontFrag = 14 // IP_DONTFRAGMENT and IPV6_DONTFRAG alike
+	if rc, err := conn.SyscallConn(); err == nil {
+		rc.Control(func(fd uintptr) {
+			syscall.SetsockoptInt(syscall.Handle(fd), syscall.IPPROTO_IP, dontFrag, 1)
+			syscall.SetsockoptInt(syscall.Handle(fd), syscall.IPPROTO_IPV6, dontFrag, 1)
+		})
+	}
+}
+
 // gsoOOB is the control message sending a buffer as datagrams of size bytes, in oob: a
 // WSACMSGHDR (SIZE_T length, level, type) and a DWORD.
 func gsoOOB(oob []byte, size int) []byte {

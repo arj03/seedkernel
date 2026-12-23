@@ -212,3 +212,18 @@ func TestPostAfterShutdownReturns(t *testing.T) {
 		t.Fatal("post blocked on a torn-down loop")
 	}
 }
+
+// TestTimersOfOneDeadlineFireAsArmed: Windows' clock stands still between timers armed
+// together, and those fire in the order they were armed, as everywhere.
+func TestTimersOfOneDeadlineFireAsArmed(t *testing.T) {
+	var h timerHeap
+	now := time.Now()
+	for id := int64(1); id <= 50; id++ {
+		heap.Push(&h, &jsTimer{id: id, deadline: now})
+	}
+	for id := int64(1); id <= 50; id++ {
+		if got := heap.Pop(&h).(*jsTimer).id; got != id {
+			t.Fatalf("timer %d fired in place of timer %d", got, id)
+		}
+	}
+}

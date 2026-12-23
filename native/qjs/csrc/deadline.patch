@@ -1,0 +1,143 @@
+diff --git a/quickjs.c b/quickjs.c
+index e0cd280..68e42ce 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -513,7 +513,7 @@ typedef uint64_t js_dlimb_t;
+ /* Must match the size of short_big_int in JSValueUnion */
+ #define JS_LIMB_BITS 32
+ #define JS_SHORT_BIG_INT_BITS JS_LIMB_BITS
+-#define JS_BIGINT_MAX_SIZE ((1024 * 1024) / JS_LIMB_BITS) /* in limbs */
++#define JS_BIGINT_MAX_SIZE ((64 * 1024) / JS_LIMB_BITS) /* in limbs */
+ #define JS_SHORT_BIG_INT_MIN INT32_MIN
+ #define JS_SHORT_BIG_INT_MAX INT32_MAX
+ 
+@@ -3929,8 +3929,14 @@ JSAtom JS_NewAtomUInt32(JSContext *ctx, uint32_t n)
+     }
+ }
+ 
++static inline __exception int js_poll_interrupts(JSContext *ctx);
++
+ static JSAtom JS_NewAtomInt64(JSContext *ctx, int64_t n)
+ {
++    /* the built-ins walk an array-like object's indexes through here, as
++       many as its 'length' says: up to 2^53-1, whatever it holds */
++    if (js_poll_interrupts(ctx))
++        return JS_ATOM_NULL;
+     if ((uint64_t)n <= JS_ATOM_MAX_INT) {
+         return __JS_AtomFromUInt32((uint32_t)n);
+     } else {
+@@ -12850,6 +12856,8 @@ static JSBigInt *js_bigint_new(JSContext *ctx, int len)
+         JS_ThrowRangeError(ctx, "BigInt is too large to allocate");
+         return NULL;
+     }
++    /* an operator on long ones is work, and no call */
++    ctx->interrupt_counter -= len;
+     r = js_malloc(ctx, sizeof(JSBigInt) + len * sizeof(js_limb_t));
+     if (!r)
+         return NULL;
+@@ -18042,6 +18050,9 @@ static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
+     int arg_count, i;
+     JSCFunctionEnum cproto;
+ 
++    /* a built-in can do as much work as thousands of bytecodes */
++    ctx->interrupt_counter -= 100;
++
+     p = JS_VALUE_GET_OBJ(func_obj);
+     cproto = p->u.cfunc.cproto;
+     arg_count = p->u.cfunc.length;
+@@ -44178,7 +44189,7 @@ static JSValue js_array_fill(JSContext *ctx, JSValueConst this_val,
+ 
+     /* XXX: should special case fast arrays */
+     while (start < end) {
+-        if (JS_SetPropertyInt64(ctx, obj, start, js_dup(argv[0])) < 0)
++        if (js_poll_interrupts(ctx) || JS_SetPropertyInt64(ctx, obj, start, js_dup(argv[0])) < 0)
+             goto exception;
+         start++;
+     }
+@@ -47656,7 +47667,20 @@ static int string_indexof_char(JSString *p, int c, int from)
+     return -1;
+ }
+ 
+-static int string_indexof(JSString *p1, JSString *p2, int from)
++/* js_poll_interrupts for a loop that cannot throw: true once the handler
++   says stop, which the next poll throws. 'work' is in bytecodes. */
++static bool js_out_of_time(JSContext *ctx, int work)
++{
++    JSRuntime *rt = ctx->rt;
++    if ((ctx->interrupt_counter -= work) > 0)
++        return false;
++    if (rt->interrupt_handler && rt->interrupt_handler(ctx, rt->interrupt_opaque))
++        return true;
++    ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
++    return false;
++}
++
++static int string_indexof(JSContext *ctx, JSString *p1, JSString *p2, int from)
+ {
+     /* assuming 0 <= from <= p1->len */
+     int c, i, j, len1 = p1->len, len2 = p2->len;
+@@ -47668,6 +47692,8 @@ static int string_indexof(JSString *p1, JSString *p2, int from)
+             break;
+         if (!string_cmp(p1, p2, j + 1, 1, len2 - 1))
+             return j;
++        if (js_out_of_time(ctx, len2 / 16))
++            break;
+     }
+     return -1;
+ }
+@@ -47806,14 +47832,14 @@ static JSValue js_string_indexOf(JSContext *ctx, JSValueConst this_val,
+     ret = -1;
+     if (inc > 0) {
+         if (len >= v_len && start <= stop)
+-            ret = string_indexof(p, p1, start);
++            ret = string_indexof(ctx, p, p1, start);
+     } else if (len >= v_len && inc * (stop - start) >= 0) {
+         for (i = start;; i += inc) {
+             if (!string_cmp(p, p1, i, 0, v_len)) {
+                 ret = i;
+                 break;
+             }
+-            if (i == stop)
++            if (i == stop || js_out_of_time(ctx, v_len / 16))
+                 break;
+         }
+     }
+@@ -47875,7 +47901,7 @@ static JSValue js_string_includes(JSContext *ctx, JSValueConst this_val,
+     }
+     if (start >= 0 && start <= stop) {
+         if (magic == 0)
+-            ret = string_indexof(p, p1, start) >= 0;
++            ret = string_indexof(ctx, p, p1, start) >= 0;
+         else
+             ret = !string_cmp(p, p1, start, 0, v_len);
+     }
+@@ -48140,7 +48166,7 @@ static JSValue js_string_replace(JSContext *ctx, JSValueConst this_val,
+             else
+                 pos = endOfLastMatch + 1;
+         } else {
+-            pos = string_indexof(sp, searchp, endOfLastMatch);
++            pos = string_indexof(ctx, sp, searchp, endOfLastMatch);
+         }
+         if (pos < 0) {
+             if (is_first) {
+@@ -48251,7 +48277,7 @@ static JSValue js_string_split(JSContext *ctx, JSValueConst this_val,
+     }
+     q = p;
+     for (q = p; (q += !r) <= s - r - !r; q = p = e + r) {
+-        e = string_indexof(sp, rp, q);
++        e = string_indexof(ctx, sp, rp, q);
+         if (e < 0)
+             break;
+         T = js_sub_string(ctx, sp, p, e);
+@@ -49629,6 +49655,11 @@ static JSValue js_compile_regexp(JSContext *ctx, JSValueConst pattern,
+                            !(re_flags & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS)));
+     if (!str)
+         return JS_EXCEPTION;
++    /* the matcher looks at the deadline per backtrack, not per character */
++    if (len > 64 * 1024) {
++        JS_FreeCString(ctx, str);
++        return JS_ThrowSyntaxError(ctx, "regular expression is too long");
++    }
+     re_bytecode_buf = lre_compile(&re_bytecode_len, error_msg,
+                                   sizeof(error_msg), str, len, re_flags, ctx);
+     JS_FreeCString(ctx, str);

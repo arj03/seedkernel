@@ -23,35 +23,22 @@ extern JSValue qjs_call_go(JSContext *ctx, JSValueConst this_val, int argc,
                            JSValueConst *argv, uint32_t id);
 
 /* ── execution deadline ──────────────────────────────────────────────────────
-   QuickJS's own interrupt lever, wired to a monotonic deadline: one clock read per ~100k
-   bytecodes, and an overrun surfaces as an ordinary catchable exception, so a runtime
+   QuickJS's own interrupt lever, wired to a monotonic deadline: one clock read per 10k
+   bytecodes and calls, and an overrun surfaces as an ordinary exception, so a runtime
    survives its own budget kill.
 
    The deadline is absolute (js__hrtime_ns), set through QJS_SetDeadline so the embedder
    never shares a clock origin with the module: it passes a duration, and the module
    resolves it against the clock the handler reads. 0 disarms. Each runtime is its own
    module instance, so these statics are per runtime. */
-#define DEADLINE_SAMPLE 16
-
 static int64_t deadline_ns;
 static int interrupted;
-static int tick;
 
 static int deadline_handler(JSContext *ctx, void *opaque)
 {
     (void)ctx;
     (void)opaque;
-    int64_t deadline = deadline_ns;
-    if (deadline <= 0)
-        return 0;
-    /* QuickJS calls this every ~10k bytecodes; sampling the clock on one call in
-       DEADLINE_SAMPLE coarsens the bound to ~100k bytecodes and keeps the WASI clock read
-       off the hot path of a guest doing bulk work. The bound is a millisecond-scale guard
-       against a guest that never yields, not a precise quantum. */
-    if (++tick < DEADLINE_SAMPLE)
-        return 0;
-    tick = 0;
-    if ((int64_t)js__hrtime_ns() <= deadline)
+    if (deadline_ns <= 0 || (int64_t)js__hrtime_ns() <= deadline_ns)
         return 0;
     interrupted = 1;
     return 1;
@@ -60,7 +47,6 @@ static int deadline_handler(JSContext *ctx, void *opaque)
 void QJS_SetDeadline(int64_t ns_from_now)
 {
     deadline_ns = ns_from_now > 0 ? (int64_t)js__hrtime_ns() + ns_from_now : 0;
-    tick = 0;
 }
 
 /* What is left of the armed deadline in ns: 0 once it has passed, -1 when none is armed. */

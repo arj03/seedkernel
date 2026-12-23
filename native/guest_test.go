@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -123,6 +124,78 @@ func TestGuestRealmEntryGettersNeverRun(t *testing.T) {
 	}
 }
 
+// The engine checks the deadline between a guest's steps, and csrc/deadline.patch inside the
+// built-ins whose work has no bound: a length the guest made up, a near miss at every place
+// of a long string, a big number multiplied over and over. Each ends at the deadline, and
+// the realm goes on. In a child for the same reason as the tests above.
+func TestGuestRealmBuiltinsEndAtTheDeadline(t *testing.T) {
+	const marker = "SEEDKERNEL_TEST_GUEST_BUILTINS"
+	if os.Getenv(marker) == "1" {
+		guestSeamRealm(t)
+		if _, err := qc.Eval("seam.js", `globalThis.__guestSeam = () => new Uint8Array([7]);`); err != nil {
+			t.Fatal("build seam:", err)
+		}
+		newTestRealmBudget(t, "{}", `
+			const huge = { length: 2 ** 53 - 1 }, sparse = [];
+			sparse.length = 7e6;
+			const typed = Object.defineProperty(new Uint8Array(8), "length", { value: huge.length });
+			const hay = "a".repeat(2e6), needle = "a".repeat(1e6) + "b", n = 1n << 30000n;
+			const runs = [
+			  () => [].reverse.call(huge),
+			  () => [].concat({ ...huge, [Symbol.isConcatSpreadable]: true }),
+			  () => [].fill.call(typed, 1),
+			  () => hay.indexOf(needle),
+			  () => hay.lastIndexOf(needle),
+			  () => { for (;;) n * n; },
+			  () => { for (;;) try { host.call("x", sparse); } catch {} },
+			];
+			function onHost(arg) {
+			  const run = runs[arg[arg.length - 1]];
+			  if (run) run();
+			  return new Uint8Array([run ? 1 : 8]);
+			}
+		`, 100)
+		for i := byte(0); ; i++ {
+			out, err := realmCall("op", []byte{i})
+			if bytes.Equal(out, []byte{8}) && err == nil {
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "deadline") {
+				t.Fatalf("built-in %d: got %v, %v, want the deadline", i, out, err)
+			}
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestGuestRealmBuiltinsEndAtTheDeadline$", "-test.v")
+	cmd.Env = append(os.Environ(), marker+"=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("a built-in ran past the deadline: %v %v\n%s", ctx.Err(), err, out)
+	}
+}
+
+// Sizes no program has a use for are refused outright: a regex this long backtracks for
+// tens of seconds past a deadline, and one operator on numbers this wide takes seconds.
+func TestGuestRealmInsaneSizesAreRefused(t *testing.T) {
+	guestSeamRealm(t)
+	if _, err := qc.Eval("seam.js", `globalThis.__guestSeam = () => new Uint8Array([7]);`); err != nil {
+		t.Fatal("build seam:", err)
+	}
+	newTestRealm(t, "{}", `
+		const said = (f) => { try { f(); return "ok"; } catch (e) { return e.name; } };
+		function onHost() {
+		  const all = [() => new RegExp("a".repeat(65537)), () => 1n << 70000n, () => 3n ** 60000n,
+		    () => new RegExp("a".repeat(65536)), () => 1n << 60000n].map(said).join(" ");
+		  return Uint8Array.from(all, (c) => c.charCodeAt(0));
+		}
+	`)
+	defer func() { _, _ = qc.Eval("dispose.js", `__realm.dispose()`) }()
+	if out, err := realmCall("op", nil); err != nil || string(out) != "SyntaxError RangeError RangeError ok ok" {
+		t.Fatalf("got %q, %v", out, err)
+	}
+}
+
 func TestGuestRealmFailedConstructionClearsHostDeadlines(t *testing.T) {
 	bootRealm(t)
 	before := len(el.timers)
@@ -159,6 +232,33 @@ func TestGuestRealmOutstandingHostCallsCapped(t *testing.T) {
 	defer func() { _, _ = qc.Eval("dispose.js", `__realm.dispose()`) }()
 	if _, err := realmCall("flood", nil); err == nil {
 		t.Fatal("a guest accumulated unbounded unresolved host calls")
+	}
+}
+
+// A sparse array's length costs a guest nothing, so the table host.call and an answer read
+// one into must not wrap in 32 bits: it would be a few bytes, written past for as long as
+// the guest's elements last. The invocation fails, and the realm goes on.
+func TestGuestRealmHugePartsArrayIsRefused(t *testing.T) {
+	guestSeamRealm(t)
+	if _, err := qc.Eval("seam.js", `globalThis.__guestSeam = () => new Uint8Array([7]);`); err != nil {
+		t.Fatal("build seam:", err)
+	}
+	newTestRealm(t, "{}", `
+		const huge = [];
+		huge.length = 2 ** 29 + 1;
+		function onHost(arg) {
+		  const which = arg[arg.length - 1];
+		  return which === 0 ? host.call("x", huge) : which === 1 ? huge : new Uint8Array([8]);
+		}
+	`)
+	defer func() { _, _ = qc.Eval("dispose.js", `__realm.dispose()`) }()
+	for i, where := range []string{"host.call", "an answer"} {
+		if out, err := realmCall("op", []byte{byte(i)}); err == nil {
+			t.Fatalf("%s took a huge array: %v", where, out)
+		}
+	}
+	if out, err := realmCall("op", []byte{2}); err != nil || !bytes.Equal(out, []byte{8}) {
+		t.Fatalf("the realm did not go on: %v, %v", out, err)
 	}
 }
 

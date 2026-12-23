@@ -19,28 +19,27 @@ const (
 	udpGRO     = 104
 )
 
-func sockopt(conn *net.UDPConn, set bool, opt int) bool {
-	rc, err := conn.SyscallConn()
-	if err != nil {
-		return false
+// setsockopt answers whether the kernel took the option.
+func setsockopt(conn *net.UDPConn, level, opt, value int) (ok bool) {
+	if rc, err := conn.SyscallConn(); err == nil {
+		rc.Control(func(fd uintptr) { ok = syscall.SetsockoptInt(int(fd), level, opt, value) == nil })
 	}
-	ok := false
-	rc.Control(func(fd uintptr) {
-		if set {
-			ok = syscall.SetsockoptInt(int(fd), solUDP, opt, 1) == nil
-		} else {
-			_, err := syscall.GetsockoptInt(int(fd), solUDP, opt)
-			ok = err == nil
-		}
-	})
 	return ok
 }
 
-// gsoCapable answers whether the kernel takes UDP_SEGMENT on conn.
-func gsoCapable(conn *net.UDPConn) bool { return sockopt(conn, false, udpSegment) }
+// gsoCapable answers whether the kernel takes UDP_SEGMENT on conn: 0, which it holds
+// already, cuts nothing.
+func gsoCapable(conn *net.UDPConn) bool { return setsockopt(conn, solUDP, udpSegment, 0) }
 
 // enableGRO asks the kernel to coalesce what conn reads, answering whether it will.
-func enableGRO(conn *net.UDPConn) bool { return sockopt(conn, true, udpGRO) }
+func enableGRO(conn *net.UDPConn) bool { return setsockopt(conn, solUDP, udpGRO, 1) }
+
+// dontFragment has a datagram past the path's MTU lost, not fragmented: a path MTU probe
+// that crossed in fragments would count as one that fit, and runs that size are refused.
+func dontFragment(conn *net.UDPConn) {
+	setsockopt(conn, syscall.IPPROTO_IP, syscall.IP_MTU_DISCOVER, syscall.IP_PMTUDISC_PROBE)
+	setsockopt(conn, syscall.IPPROTO_IPV6, syscall.IPV6_MTU_DISCOVER, syscall.IPV6_PMTUDISC_PROBE)
+}
 
 // gsoOOB is the control message sending a buffer as datagrams of size bytes, in oob.
 func gsoOOB(oob []byte, size int) []byte {
@@ -66,8 +65,6 @@ func groSize(oob []byte) int {
 	return int(*(*int32)(unsafe.Pointer(&oob[syscall.CmsgLen(0)])))
 }
 
-// gsoRefused: the device cannot checksum segments (EIO), or the kernel will not cut this
-// buffer (EINVAL); the socket sends one datagram a syscall from then on.
-func gsoRefused(err error) bool {
-	return errors.Is(err, syscall.EIO) || errors.Is(err, syscall.EINVAL)
-}
+// gsoRefused: the device cannot checksum segments (EIO); the socket sends one datagram a
+// syscall from then on.
+func gsoRefused(err error) bool { return errors.Is(err, syscall.EIO) }

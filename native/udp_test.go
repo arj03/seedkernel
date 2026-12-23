@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -279,6 +280,23 @@ func TestUdpPathNative(t *testing.T) {
 		t.Fatalf("want a UDP socket at each end, Go holds %d", socks)
 	}
 	awaitOK(t, "udpCheck", `udpCheck()`, 20*time.Second)
+	// And again once the path has probed for the datagram size it takes.
+	awaitOK(t, "udpCheck past the MTU probe", `udpPingN(100).then(udpCheck)`, 20*time.Second)
+}
+
+// TestUdpPathLowMtu is TestUdpPathNative on an interface with an MTU below what the
+// transport probes for, as a VPN's and some clouds' are: in a network namespace of its own,
+// whose loopback carries the path. A probe the kernel fragmented would count as one that
+// fit, and every run of datagrams that size is then refused.
+func TestUdpPathLowMtu(t *testing.T) {
+	setup := "ip link set lo mtu 1460 up && ip addr add 10.77.0.1/32 dev lo"
+	if out, err := exec.Command("unshare", "-rn", "sh", "-c", setup).CombinedOutput(); err != nil {
+		t.Skipf("no network namespace to test in: %v %s", err, out)
+	}
+	out, err := exec.Command("unshare", "-rn", "sh", "-c", setup+` && exec "$0" -test.run '^TestUdpPathNative$'`, os.Args[0]).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
 }
 
 // A native socket is dual-stack: it hears IPv4 and IPv6 alike, and names each sender in the

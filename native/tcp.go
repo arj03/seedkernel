@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"net"
 	"runtime"
 	"sync"
@@ -132,8 +133,8 @@ func give(ch chan<- struct{}) {
 }
 
 // writeLoop is the channel's sole writer, draining the queue in order. It exits once the
-// channel is dead and the queue empty; a graceful close leaves the queue to flush under
-// closeGrace.
+// channel is dead and the queue empty; a graceful close leaves the queue to flush, and the
+// peer to close its side, under closeGrace.
 func (c *sockChannel) writeLoop() {
 	for {
 		c.mu.Lock()
@@ -141,6 +142,11 @@ func (c *sockChannel) writeLoop() {
 			if c.dead {
 				lingering := c.lingering
 				c.mu.Unlock()
+				// FIN, then read to the peer's: a socket shut over unread bytes resets the
+				// connection, and the peer loses what was just flushed to it.
+				if half, ok := c.conn.(interface{ CloseWrite() error }); ok && lingering && half.CloseWrite() == nil {
+					io.Copy(io.Discard, c.conn)
+				}
 				c.conn.Close()
 				if lingering {
 					c.onClose()
@@ -193,7 +199,7 @@ func (c *sockChannel) terminate(flush, notify bool) {
 	}
 	if conn != nil {
 		if flush {
-			conn.SetWriteDeadline(time.Now().Add(c.closeGrace))
+			conn.SetDeadline(time.Now().Add(c.closeGrace))
 		} else {
 			conn.Close() // also unblocks a writer mid-Write
 		}

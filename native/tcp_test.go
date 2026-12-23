@@ -211,6 +211,42 @@ func TestSockChannelCloseFlushesQueuedSends(t *testing.T) {
 	}
 }
 
+// TestSockChannelGracefulCloseOverUnreadInput closes gracefully while the peer's bytes wait
+// unread, as a peer still uploading leaves them. A socket shut over unread bytes resets the
+// connection, and the peer loses what was flushed to it. Real TCP, which net.Pipe has no
+// resets to stand in for.
+func TestSockChannelGracefulCloseOverUnreadInput(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	const size = 4 << 20
+	for i := 0; i < 5; i++ {
+		peer, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		onClosed := make(chan struct{})
+		c := newTestInboundChannel(conn, func([]byte) {}, func() { close(onClosed) })
+		if _, err := peer.Write(make([]byte, 100_000)); err != nil {
+			t.Fatal(err)
+		}
+		c.send(make([]byte, size))
+		c.close(true)
+		time.Sleep(20 * time.Millisecond) // the peer reads late, after a reset would have landed
+		if n, err := io.Copy(io.Discard, peer); n != size || err != nil {
+			t.Fatalf("the peer read %d of %d flushed bytes: %v", n, size, err)
+		}
+		peer.Close()
+		waitOn(t, onClosed, "a graceful close() must fire onClose once the socket is shut")
+	}
+}
+
 // TestSockChannelNonGracefulCloseDropsQueuedSends is the other close mode: bytes still
 // blocked in the writer are discarded and the socket closes immediately.
 func TestSockChannelNonGracefulCloseDropsQueuedSends(t *testing.T) {

@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"container/heap"
 	"errors"
 	"fmt"
@@ -42,13 +43,16 @@ type jsTimer struct {
 	index    int       // heap index, maintained by timerHeap
 }
 
-// timerHeap is a min-heap of pending timers ordered by deadline.
+// timerHeap is a min-heap of pending timers ordered by deadline, and by arming where those
+// tie: Windows' clock stands still between two armed together.
 type timerHeap []*jsTimer
 
-func (h timerHeap) Len() int           { return len(h) }
-func (h timerHeap) Less(i, j int) bool { return h[i].deadline.Before(h[j].deadline) }
-func (h timerHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i]; h[i].index = i; h[j].index = j }
-func (h *timerHeap) Push(x any)        { t := x.(*jsTimer); t.index = len(*h); *h = append(*h, t) }
+func (h timerHeap) Len() int { return len(h) }
+func (h timerHeap) Less(i, j int) bool {
+	return cmp.Or(h[i].deadline.Compare(h[j].deadline), cmp.Compare(h[i].id, h[j].id)) < 0
+}
+func (h timerHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i]; h[i].index = i; h[j].index = j }
+func (h *timerHeap) Push(x any)   { t := x.(*jsTimer); t.index = len(*h); *h = append(*h, t) }
 func (h *timerHeap) Pop() any {
 	old := *h
 	n := len(old)

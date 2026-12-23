@@ -285,7 +285,8 @@ static int parts_take(JSContext *c, JSValueConst v, Parts *p)
     if (!JS_IsArray(v))
         return 0;
     int64_t n;
-    if (JS_GetLength(c, v, &n) < 0 || !(p->parts = js_malloc(c, sizeof *p->parts * (size_t)(n > 0 ? n : 1))))
+    /* js_calloc, whose multiply is checked: a sparse array is as long as the guest says. */
+    if (JS_GetLength(c, v, &n) < 0 || !(p->parts = js_calloc(c, (size_t)(n > 0 ? n : 1), sizeof *p->parts)))
         return -1;
     for (p->n = 0; p->n < n; p->n++) {
         p->parts[p->n] = JS_GetPropertyInt64(c, v, p->n);

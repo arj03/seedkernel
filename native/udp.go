@@ -111,8 +111,10 @@ func (s *udpSock) sendRun(b []byte, at int, host []byte, port uint16, first []by
 		s.conn.WriteToUDPAddrPort(first, to)
 		return at
 	}
-	if _, _, err := s.conn.WriteMsgUDPAddrPort(run, gsoOOB(s.oob[:], len(first)), to); gsoRefused(err) {
-		s.gso = false
+	if _, _, err := s.conn.WriteMsgUDPAddrPort(run, gsoOOB(s.oob[:], len(first)), to); err != nil {
+		// A run is refused whole, also when only the datagram it leads with is past the MTU, as
+		// a path MTU probe is.
+		s.gso = !gsoRefused(err)
 		for o := 0; o < len(run); o += len(first) {
 			s.conn.WriteToUDPAddrPort(run[o:min(o+len(first), len(run))], to)
 		}
@@ -136,6 +138,7 @@ func exposeUdp(qc *qjs.Context, el *eventLoop) *udpHost {
 		// which is no reason to fail.
 		conn.SetReadBuffer(int(args[1].Int64()))
 		conn.SetWriteBuffer(int(args[1].Int64()))
+		dontFragment(conn)
 		u.heldMax.Store(args[2].Int64())
 		s := &udpSock{conn: conn, deliver: args[0].Dup(), gso: gsoCapable(conn)}
 		u.mu.Lock()

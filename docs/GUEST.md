@@ -210,6 +210,8 @@ A guest is bounded by the three resource laws (§12): space has an owner, time h
 - **One wake.** At most one armed wake and one `wake` in flight per realm. A due wake waits for the previous `wake` invocation to settle.
 - **Clock share.** Each `wake` and everything it causes, awaited or not, is debited for **execution**: QuickJS time, module CPU and the synchronous part of host calls (disk time of `fs/*` included); time waiting on I/O is free. A realm banks one invocation's budget and earns credit at a fixed fraction of real time. A wake due with the share spent is **slipped**, never failed or dropped.
 
+The engine also refuses two sizes no program needs, since work on them outlasts a deadline: a regular expression longer than 64 KiB throws a `SyntaxError`, and a BigInt wider than 64 Kbit a `RangeError`.
+
 Heap and deadline are the operator's numbers, never the manifest's (§12.8). Defaults and ceilings are in `host/wasm-limits.ts`.
 
 Execution time is the operator's because module memory is a property of the code, so the author declares it (§4.1). How long *this* node spends on one message is a property of the deployment. It matters most on the responding path: an interrupted guest throws, the transport answers a throwing guest empty, and a wedged guest costs one empty response rather than the link.
