@@ -14,7 +14,7 @@ import { memoryRawFiles } from "../services/fs-memory.js";
 import type { EngineImports, EngineInstance } from "./engine-realm.js";
 import type { RawFiles } from "../services/fs-files.js";
 import type { Platform } from "./platform.js";
-import type { HostBridge, WholeEngine } from "./abi.js";
+import type { HostBridge, Symmetric, WholeEngine } from "./abi.js";
 
 /** The parts of a host blob, unchecked: a page's own code can run on the blob's wasm
  *  without fetching it again (its libsodium.wasm, under its own glue). */
@@ -110,24 +110,21 @@ function gcm(use: "encrypt" | "decrypt", key: Uint8Array, nonce: Uint8Array, ad:
   const data = msg.slice();
   return s.importKey("raw", key as BufferSource, "AES-GCM", false, [use]).then((k) => s[use](params, k, data));
 }
-export const webSymmetric: Pick<HostBridge, "aesGcmSeal" | "aesGcmOpen"> = {
+export const webSymmetric: Symmetric = {
   aesGcmSeal: (key, nonce, ad, pt) => gcm("encrypt", key, nonce, ad, pt),
   aesGcmOpen: (key, nonce, ad, ct) => gcm("decrypt", key, nonce, ad, ct).catch(() => null),
 };
 
 // ── the platform ─────────────────────────────────────────────────────────────
 
-/** The bridge members the Node and browser platforms share. */
-export type WebBridge = Pick<HostBridge, "random" | "aesGcmSeal" | "aesGcmOpen"> & WholeEngine;
-
-/** Entropy, private modules in workers and the engine over WebAssembly. */
-export function webBridge(): WebBridge {
-  const moduleTable = new ModuleTable();
+/** The bridge members the Node and browser platforms share: entropy, private modules in
+ *  workers and the engine over WebAssembly. */
+export function webBridge(): Pick<HostBridge, "random"> & Symmetric & WholeEngine {
   return {
     random: randomBytes,
     ...webSymmetric,
     // Each module in a worker of its own (module-table.ts), the only way V8 stops a call.
-    modules: { build: (mods) => moduleTable.build(mods) },
+    modules: new ModuleTable(),
     engine: syncWebEngine,
   };
 }

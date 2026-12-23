@@ -4,6 +4,7 @@
 // what an app can reach does not depend on the backend.
 
 import { FilesFs, type SyncRawFiles } from "./fs-files.js";
+import { concatBytes, EMPTY } from "../host/util.js";
 
 /** The in-memory backend's total quota, so puts cannot grow process memory without
  *  bound, and its entry quota, since an empty value holds memory too. */
@@ -19,6 +20,15 @@ export function memoryRawFiles(maxBytes = DEFAULT_MEMORY_FS_MAX_BYTES, maxEntrie
   }
   const files = new Map<string, Uint8Array>();
   let used = 0;
+  /** Keep `bytes`, which the caller has copied, as the file at `path`. */
+  const store = (path: string, bytes: Uint8Array): void => {
+    const previous = files.get(path);
+    if (!previous && files.size >= maxEntries) throw new Error(`memory-fs: entry quota exceeded (cap ${maxEntries})`);
+    const next = used - (previous?.length ?? 0) + bytes.length;
+    if (next > maxBytes) throw new Error(`memory-fs: byte quota exceeded (cap ${maxBytes})`);
+    files.set(path, bytes);
+    used = next;
+  };
   return {
     mkdir() {},
     read(path, max) {
@@ -27,27 +37,9 @@ export function memoryRawFiles(maxBytes = DEFAULT_MEMORY_FS_MAX_BYTES, maxEntrie
       return f ? f.slice() : null;
     },
     readRange: (path, offset, length) => files.get(path)?.slice(offset, offset + length) ?? null,
-    write(path, bytes) {
-      const previous = files.get(path);
-      if (!previous && files.size >= maxEntries) throw new Error(`memory-fs: entry quota exceeded (cap ${maxEntries})`);
-      const next = used - (previous?.length ?? 0) + bytes.length;
-      if (next > maxBytes) throw new Error(`memory-fs: byte quota exceeded (cap ${maxBytes})`);
-      // `new Uint8Array`, because a Node Buffer's slice() aliases the caller's storage.
-      files.set(path, new Uint8Array(bytes));
-      used = next;
-    },
-    // One copy of the value per append. Without it the store reads the value (a copy), joins
-    // the new bytes (a second) and writes the result (a third).
-    append(path, bytes) {
-      if (!files.has(path) && files.size >= maxEntries) throw new Error(`memory-fs: entry quota exceeded (cap ${maxEntries})`);
-      const previous = files.get(path) ?? new Uint8Array(0);
-      if (used + bytes.length > maxBytes) throw new Error(`memory-fs: byte quota exceeded (cap ${maxBytes})`);
-      const next = new Uint8Array(previous.length + bytes.length);
-      next.set(previous);
-      next.set(bytes, previous.length);
-      files.set(path, next);
-      used += bytes.length;
-    },
+    // `new Uint8Array`, because a Node Buffer's slice() aliases the caller's storage.
+    write: (path, bytes) => store(path, new Uint8Array(bytes)),
+    append: (path, bytes) => store(path, concatBytes([files.get(path) ?? EMPTY, bytes])),
     remove(path) {
       used -= files.get(path)?.length ?? 0;
       return files.delete(path);

@@ -40,7 +40,7 @@ export class RtcChannel extends MessageChannel {
   readonly stream = true;
   protected override write(bytes: Uint8Array): void {
     for (let off = 0; off < bytes.length; off += RTC_CHUNK_BYTES) {
-      super.write(bytes.subarray(off, Math.min(bytes.length, off + RTC_CHUNK_BYTES)));
+      super.write(bytes.subarray(off, off + RTC_CHUNK_BYTES));
     }
   }
   /** Close it as a failure, so its owner hears it: the peer connection under it is gone. */

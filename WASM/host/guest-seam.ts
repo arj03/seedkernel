@@ -294,7 +294,7 @@ export function createGuestSeam({ sodium, requires, services, callLocal, modules
     return route(payload, budget);
   };
   // The crypto transforms, `identity` and `fs` answer inline and keep nothing of their
-  // payload.
-  seam.borrows = (name) => name.startsWith("crypto/") || name.startsWith("identity/") || name.startsWith("fs/");
+  // payload, and a module's is copied to it in the call.
+  seam.borrows = (name) => modules.names.has(name) || name.startsWith("crypto/") || name.startsWith("identity/") || name.startsWith("fs/");
   return seam;
 }

@@ -80,11 +80,7 @@ export class MessageChannel {
    *  channel, which drops the rest. */
   private open(): void {
     this.opened = true;
-    try {
-      for (const b of this.pending) this.write(b);
-    } catch {
-      this.fail();
-    }
+    for (const b of this.pending) this.send(b);
     this.pending.length = 0;
     this.pendingBytes = 0;
   }

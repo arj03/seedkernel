@@ -130,7 +130,7 @@ Browser:
 | Component | Size |
 |---|---|
 | **Web host blob** (`build/host-web.skb`): no script, since a page imports the host, and a 109 KiB transport without the UDP paths or `quic.wasm` | 1.02&nbsp;MiB |
-| Host modules a page imports beside it, minified (`build-min`) | ~148&nbsp;KiB |
+| Host modules a page imports beside it, minified (`build-min`) | ~146&nbsp;KiB |
 | **Total browser deployment** | **~1.16&nbsp;MiB**<br>**(~490&nbsp;KiB&nbsp;gzipped)** |
 
 ## One implementation, three targets
@@ -140,7 +140,7 @@ All three targets share bundle admission, policy and routing, and a networked no
 | Code | What | LOC |
 | --- | --- | --- |
 | **Shared** (all three targets) | bundle format and admission, resource limits, the module ABI, the host blob, the guest seam and realm queue, node assembly and claim routing, guest realms, the host's crypto, the host's side of the platform ABI, the host services (`identity`, `timer`, `fs`, `link`), the CLI and its control endpoint (Node and native) | 3,686&nbsp;TS |
-| **JS** (browser + Node) | the Node platform and loader, the browser platform, the WebAssembly engine table, sockets, the `fs` backend, worker-backed modules, entry points | 1,269&nbsp;TS |
+| **JS** (browser + Node) | the Node platform and loader, the browser platform, the WebAssembly engine table, sockets, the `fs` backend, worker-backed modules, entry points | 1,153&nbsp;TS |
 | **Native** (Go) | the loader: QuickJS embedding, the event loop, the engine table over wazero, raw net, fs and UDP | 1,807&nbsp;Go |
 
 The transport bundle sits outside these totals: 3,117 lines of `transport/src/*.js` plus its private modules `ws.wasm`, `mlkem768.wasm` and `quic.wasm` (ngtcp2).

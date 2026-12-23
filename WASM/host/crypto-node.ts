@@ -36,7 +36,9 @@ export const nodeSymmetric: Symmetric = {
     d.setAAD(ad);
     d.setAuthTag(ct.subarray(ct.length - GCM_TAG));
     try {
-      return Buffer.concat([d.update(ct.subarray(0, ct.length - GCM_TAG)), d.final()]);
+      const pt = d.update(ct.subarray(0, ct.length - GCM_TAG));
+      d.final();
+      return pt;
     } catch {
       return null;
     }

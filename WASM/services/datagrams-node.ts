@@ -3,7 +3,6 @@
 // (host/platform-node.ts), which lends them to the UDP bundle (§12.7).
 import { createSocket, type Socket } from "node:dgram";
 import { lookup } from "node:dns";
-import { isIPv4 } from "node:net";
 import { networkInterfaces } from "node:os";
 import { groupEnd, type RawDatagrams } from "./datagrams.js";
 import { concatBytes, dec, readU32BE } from "../host/util.js";
@@ -20,35 +19,20 @@ function hostEnd(batch: Uint8Array, at: number): number {
  *  socket's group lies within the batch; a datagram that names no host or runs past its
  *  group throws, the batch's later ones unvisited. */
 export function forEachDatagram(batch: Uint8Array, fn: (id: number, host: string, port: number, bytes: Uint8Array) => void): void {
-  // A batch is mostly one path's, so a host spelled as the one before is that one's text.
-  let last = -1, lastEnd = -1, host = "";
   for (let at = 0; at < batch.length;) {
     const id = readU32BE(batch, at), end = groupEnd(batch, at);
     for (let d = at + 8; d < end;) {
       const p = hostEnd(batch, d), n = batch[d];
       const next = p + 4 > end ? Infinity : p + 4 + ((batch[p + 2] << 8) | batch[p + 3]);
       if (next > end) throw new Error("datagrams: a malformed datagram");
-      if (last < 0 || !sameSpan(batch, last, lastEnd, d, p)) {
-        host = n === 4 ? batch.subarray(d + 1, p).join(".")
-          : n === 16 ? Array.from({ length: 8 }, (_, i) => ((batch[d + 1 + 2 * i] << 8) | batch[d + 2 + 2 * i]).toString(16)).join(":")
-            : dec.decode(batch.subarray(d + 2, p));
-      }
-      last = d;
-      lastEnd = p;
+      const host = n === 4 ? batch.subarray(d + 1, p).join(".")
+        : n === 16 ? Array.from({ length: 8 }, (_, i) => ((batch[d + 1 + 2 * i] << 8) | batch[d + 2 + 2 * i]).toString(16)).join(":")
+          : dec.decode(batch.subarray(d + 2, p));
       fn(id, host, (batch[p] << 8) | batch[p + 1], batch.subarray(p + 4, next));
       d = next;
     }
     at = end;
   }
-}
-
-/** Whether the bytes from `a` to `aEnd` spell those from `b` to `bEnd`. */
-function sameSpan(batch: Uint8Array, a: number, aEnd: number, b: number, bEnd: number): boolean {
-  if (aEnd - a !== bEnd - b) return false;
-  for (let i = 0; a + i < aEnd; i++) {
-    if (batch[a + i] !== batch[b + i]) return false;
-  }
-  return true;
 }
 
 /** The 16 bytes of an IPv6 address's text, as an OS spells one: any zone dropped. */
@@ -65,11 +49,18 @@ export function ipv6Bytes(text: string): Uint8Array {
 /** IPv4 as a dual-stack socket sends to and hears from it. */
 const MAPPED = "::ffff:";
 
+/** A host as a dual-stack socket sends to it: IPv6 as it is, and IPv4, a name's address too
+ *  (a STUN server's), IPv4-mapped. */
+const mapped = (host: string, _family: unknown, done: (err: NodeJS.ErrnoException | null, ip: string, family: number) => void): void => {
+  if (host.includes(":")) done(null, host, 6);
+  else lookup(host, { family: 4 }, (err, ip) => done(err, MAPPED + ip, 6));
+};
+
 /** A socket on `port` (0 for one the OS picks): `udp6` taking IPv4 too, or `udp4` on a
  *  machine without IPv6. */
 function bound(type: "udp4" | "udp6", bufferBytes: number, port: number): Promise<Socket> {
   return new Promise((resolve, reject) => {
-    const s = createSocket({ type, ipv6Only: false, recvBufferSize: bufferBytes, sendBufferSize: bufferBytes });
+    const s = createSocket({ type, ipv6Only: false, lookup: type === "udp6" ? mapped : undefined, recvBufferSize: bufferBytes, sendBufferSize: bufferBytes });
     s.once("error", reject);
     s.bind(port, () => { s.off("error", reject); resolve(s); });
   });
@@ -92,7 +83,6 @@ export function nodeRawDatagrams(): RawDatagrams {
         dualStack = false;
         s = await bound("udp4", bufferBytes, port);
       }
-      const six = dualStack;
       // A send that fails is a lost datagram, which the stream already expects.
       s.on("error", () => {});
       // Node hands over one datagram per callback. They go to `deliver` together once the
@@ -100,7 +90,7 @@ export function nodeRawDatagrams(): RawDatagrams {
       // hands a socket's datagrams over in one call.
       let heard: Uint8Array[] = [];
       const flush = () => {
-        const batch = heard.length === 1 ? heard[0] : concatBytes(heard);
+        const batch = concatBytes(heard);
         heard = [];
         deliver(batch);
       };
@@ -113,53 +103,23 @@ export function nodeRawDatagrams(): RawDatagrams {
           const a = lastFrom.startsWith(MAPPED) ? lastFrom.slice(MAPPED.length) : lastFrom;
           ip = a.includes(":") ? ipv6Bytes(a) : Uint8Array.from(a.split("."), Number);
         }
-        const batch = new Uint8Array(5 + ip.length + msg.length);
-        batch[0] = ip.length;
-        batch.set(ip, 1);
-        const at = 1 + ip.length;
-        batch[at] = from.port >> 8;
-        batch[at + 1] = from.port & 255;
-        batch[at + 2] = msg.length >> 8;
-        batch[at + 3] = msg.length & 255;
-        batch.set(msg, at + 4);
         if (heard.length === 0) setImmediate(flush);
-        heard.push(batch);
+        heard.push(Uint8Array.of(ip.length, ...ip, from.port >> 8, from.port & 255, msg.length >> 8, msg.length & 255), msg);
       });
       let sending = 0, closing = false;
-      // Called once: by close() with nothing in flight, or by the last send it waited for.
-      const shut = () => { s.close(); };
-      const sent = () => { if (--sending === 0 && closing) shut(); };
-      const to = (bytes: Uint8Array, port: number, host: string) => {
-        sending++;
-        // A port or address the OS refuses (port 0 throws synchronously) is a lost datagram,
-        // as the contract says, not an exception out of the socket callback.
-        try { s.send(bytes, port, host, sent); } catch { sent(); }
-      };
-      // The address the last host was sent to, "" for a name: a socket sends mostly to one.
-      let lastHost: string | null = null, lastDest = "";
+      const sent = () => { if (--sending === 0 && closing) s.close(); };
       const id = ++seq;
       sockets.set(id, {
         send(bytes, port, host) {
-          if (closing) return;
-          if (host !== lastHost) {
-            lastHost = host;
-            lastDest = !six || host.includes(":") ? host : isIPv4(host) ? MAPPED + host : "";
-          }
-          if (lastDest !== "") to(bytes, port, lastDest);
-          else {
-            // A name, as a STUN server's: its IPv4 address, as on an IPv4 socket.
-            sending++;
-            lookup(host, { family: 4 }, (err, address) => {
-              if (err || closing) sent();
-              else try { s.send(bytes, port, MAPPED + address, sent); } catch { sent(); }
-            });
-          }
+          sending++;
+          // A port or address the OS refuses (port 0 throws synchronously) is a lost datagram,
+          // as the contract says, not an exception out of the socket callback.
+          try { s.send(bytes, port, host, sent); } catch { sent(); }
         },
         // Behind what is still being sent, a stream's CLOSE among it.
         close() {
-          if (closing) return;
           closing = true;
-          if (sending === 0) shut();
+          if (sending === 0) s.close();
         },
       });
       return { id, port: s.address().port };

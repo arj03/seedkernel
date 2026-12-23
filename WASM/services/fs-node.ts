@@ -66,8 +66,8 @@ export const nodeRawFiles: SyncRawFiles = {
   },
   size(path) {
     try {
-      const s = statSync(path);
-      return s.isFile() ? s.size : -1;
+      const s = statSync(path, { throwIfNoEntry: false });
+      return s?.isFile() ? s.size : -1;
     } catch { return -1; }
   },
   list(dir) {

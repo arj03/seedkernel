@@ -5,7 +5,6 @@ import { DEFAULT_GUEST_DEADLINE_MS, DEFAULT_SCRATCH_SIZE } from "./wasm-limits.j
 import { MODULE_FAILED, moduleSet, type ModuleResult, type PureModuleLoader, type PureModules } from "./bundle.js";
 import { moduleShims, scratchModule } from "./pure-module.js";
 import { errMessage } from "./util.js";
-import type { Worker as NodeWorker } from "node:worker_threads";
 
 // ─── module routing ─────────────────────────────────────────────────────
 
@@ -35,21 +34,23 @@ interface WasmModuleRef {
   /** The module's scratch size, reported by the worker at load, so an oversized payload
    *  is refused without a round trip. */
   scratchSize: number;
-  /** The call awaiting its worker's answer. Calls chain on `tail`, so there is at most one. */
-  pending: ((r: ModuleResult) => void) | null;
+  /** Takes the answer to the load or call its worker is on. Calls chain on `tail`, so there
+   *  is at most one. */
+  pending: ((m: WorkerMsg) => void) | null;
 }
 
-/** Settle the call in flight on `ref`, if there is one. */
-function answer(ref: WasmModuleRef, r: ModuleResult): void {
-  const settle = ref.pending;
-  ref.pending = null;
-  settle?.(r);
+/** Answer what waits on `ref`'s worker with `m`, and end the worker: killing it is the only
+ *  interrupt that works mid-loop. The next call loads a fresh one. */
+function retire(ref: WasmModuleRef, m: WorkerMsg): void {
+  ref.pending?.(m);
+  ref.worker?.kill();
+  ref.worker = null;
 }
 
 /** The messages a module worker sends back to the table. */
 type WorkerMsg =
   | { type: "ready"; scratchSize: number }
-  | { type: "loadError"; message: string }
+  | { type: "failed"; message: string }
   | { type: "result"; bytes: ArrayBuffer | null; ms: number };
 
 /** A worker as the table uses it: the part Node `worker_threads` and the browser's
@@ -145,7 +146,7 @@ export function hostCryptoImports(crypto: NodeCrypto, memory: () => WebAssembly.
 /** The worker script, one per module: instantiate on `load`, run calls on `call`, post the
  *  response back. The §4 ABI is `scratchModule` (pure-module.ts), carried here by its
  *  source and run in the isolate that holds the instance; a module that fails it reports
- *  `loadError` and the whole app is refused (§3.1). */
+ *  `failed` and the whole app is refused (§3.1). */
 const moduleWorkerSrc = (): string => `"use strict";
 const scratchModule = ${scratchModule.toString()};
 const moduleShims = ${moduleShims.toString()};
@@ -158,7 +159,7 @@ const port = (typeof require === "function" ? require("node:worker_threads").par
 const hostCrypto = typeof require === "function"
   ? (memory) => (${hostCryptoImports.toString()})(require("node:crypto"), memory)
   : () => ({});
-const fail = (message) => port.postMessage({ type: "loadError", message: String(message) });
+const fail = (message) => port.postMessage({ type: "failed", message: String(message) });
 port.onmessage = (e) => {
   const m = e.data;
   if (m.type === "load") {
@@ -193,20 +194,6 @@ port.onmessage = (e) => {
 };
 `;
 
-let nodeWorkerCtor: Promise<typeof NodeWorker> | null = null;
-
-/** One exchange with `worker`, a load or a call: hold the loop open until it ends, since an
- *  unbounded one arms no timer and its caller is waiting, and run `expire` once it has
- *  taken `ms` (`Infinity` never). Answers the release, which the answer calls. */
-function exchange(worker: ModuleWorker, ms: number, expire: () => void): () => void {
-  worker.keepAlive(true);
-  const timer = Number.isFinite(ms) ? setTimeout(expire, ms) : undefined;
-  return () => {
-    clearTimeout(timer);
-    worker.keepAlive(false);
-  };
-}
-
 /** Start one module worker. Uses the browser `Worker` global when there is one, else Node
  *  `worker_threads`, imported lazily so the browser build never resolves `node:`. */
 async function spawnWorker(src: string): Promise<ModuleWorker> {
@@ -224,8 +211,7 @@ async function spawnWorker(src: string): Promise<ModuleWorker> {
       kill: () => w.terminate(),
     };
   }
-  nodeWorkerCtor ??= import("node:worker_threads").then((wt) => wt.Worker);
-  const w = new (await nodeWorkerCtor)(src, { eval: true });
+  const w = new (await import("node:worker_threads")).Worker(src, { eval: true });
   // An idle worker should not keep the process up; `keepAlive` re-refs it while a call is
   // in flight.
   w.unref();
@@ -261,7 +247,7 @@ export class ModuleTable implements PureModuleLoader {
 
   /** Start a module's worker. The load path has already applied the §4.3 memory ceiling
    *  to the bytes, before instantiation allocates anything. The §4 export checks run in
-   *  the worker and report `loadError`. */
+   *  the worker and report `failed`. */
   private async spawn(wasmBytes: Uint8Array): Promise<WasmModuleRef> {
     const ref: WasmModuleRef = {
       wasm: wasmBytes,
@@ -275,65 +261,43 @@ export class ModuleTable implements PureModuleLoader {
     return ref;
   }
 
+  /** One exchange with `ref`'s worker, a load or a call, under `ms` (`Infinity` for none).
+   *  Past it the answer is empty and billed the full bound, so a guest looping on a wedged
+   *  module exhausts its budget. */
+  private exchange(ref: WasmModuleRef, ms: number, msg: object, transfer?: ArrayBuffer[]): Promise<WorkerMsg> {
+    const worker = ref.worker!;
+    return new Promise((resolve) => {
+      worker.keepAlive(true);
+      const timer = Number.isFinite(ms) ? setTimeout(() => retire(ref, { type: "result", bytes: null, ms }), ms) : undefined;
+      ref.pending = (m) => {
+        ref.pending = null;
+        clearTimeout(timer);
+        worker.keepAlive(false);
+        resolve(m);
+      };
+      worker.post(msg, transfer);
+    });
+  }
+
   /** Bring `ref`'s worker up: spawn, load, wait for `ready`, or fail. Bounded like a call,
    *  because instantiation runs the start section and could otherwise hang install. */
-  private async load(ref: WasmModuleRef): Promise<ModuleWorker> {
+  private async load(ref: WasmModuleRef): Promise<void> {
     const worker = await spawnWorker(moduleWorkerSrc());
-    /** Kill what this load spawned once the ref is released, since nothing else can. */
-    const released = () => {
-      worker.kill();
-      return new Error("table: module was released while it loaded");
-    };
     // Released while this was spawning.
-    if (ref.dead) throw released();
+    if (ref.dead) return worker.kill();
     ref.worker = worker;
-    await new Promise<void>((resolve, reject) => {
-      let loading = true;
-      /** End the load once: loaded, or failed, which kills the worker. */
-      const settle = (err?: Error): void => {
-        if (!loading) return;
-        loading = false;
-        done();
-        if (!err) return resolve();
-        worker.kill();
-        reject(err);
-      };
-      const done = exchange(worker, this.deadlineMs,
-        () => settle(new Error(`table: module failed to initialize within ${this.deadlineMs}ms`)));
-      // One handler for both phases, since load and calls are sequential per module (a
-      // call reaches a worker only after `ready`, and a reload runs inside the queued call).
-      worker.onMessage((m) => {
-        if (m.type === "result") {
-          // Only the current worker may answer: a killed or crashed worker can still deliver
-          // a late reply, which must not settle the next call.
-          if (ref.worker === worker) answer(ref, { bytes: m.bytes === null ? null : new Uint8Array(m.bytes), ms: m.ms });
-          return;
-        }
-        if (!loading) return;
-        if (m.type === "ready") {
-          ref.scratchSize = m.scratchSize;
-          settle();
-        }
-        else if (m.type === "loadError") settle(new Error(`table: failed to instantiate wasm: ${m.message}`));
-      });
-      worker.onError((err) =>
-        settle(new Error(`table: module worker failed during load: ${errMessage(err)}`)));
-      worker.post({ type: "load", wasm: ref.wasm });
-    });
-    // Released while the load was in flight.
-    if (ref.dead) {
-      ref.worker = null;
-      throw released();
+    // Only the current worker answers: a killed one can still deliver a late reply, which must
+    // not settle the next call.
+    worker.onMessage((m) => { if (ref.worker === worker) ref.pending?.(m); });
+    // An engine crash, not a wasm trap, which the worker reports as a null result.
+    worker.onError((err) => { if (ref.worker === worker) retire(ref, { type: "failed", message: errMessage(err) }); });
+    const m = await this.exchange(ref, this.deadlineMs, { type: "load", wasm: ref.wasm });
+    if (m.type !== "ready") {
+      retire(ref, m);
+      throw new Error(m.type === "failed" ? `table: failed to instantiate wasm: ${m.message}`
+        : `table: module failed to initialize within ${this.deadlineMs}ms`);
     }
-    // After the load, an engine crash (not a wasm trap, which the worker reports as a null
-    // result) fails the in-flight call with an empty answer, and the next call loads a
-    // fresh worker.
-    worker.onError(() => {
-      if (ref.worker !== worker) return;
-      ref.worker = null;
-      answer(ref, MODULE_FAILED);
-    });
-    return worker;
+    ref.scratchSize = m.scratchSize;
   }
 
   // ─── calls ───────────────────────────────────────────────────────────
@@ -344,56 +308,34 @@ export class ModuleTable implements PureModuleLoader {
    *  its own remaining segment (§4.3). */
   private async callModule(w: WasmModuleRef, payload: Uint8Array, deadlineMs?: number): Promise<ModuleResult> {
     if (payload.length > w.scratchSize) return MODULE_FAILED;
+    // The payload is borrowed (guest-seam.ts `borrows`), so it is copied now, into the
+    // buffer the worker will be given.
+    const input = new Uint8Array(payload).buffer;
     const bound = deadlineMs ?? this.deadlineMs;
     // Payload bytes are accounted by the realm's `ActiveHostCalls` ledger under the
     // enclosing `host.call` (§12.3). Execution is accounted here: one in-flight call per
     // module, so a spinning module burns one core for one bound.
-    const started = w.tail.then(() => this.call(w, payload, bound));
+    const started = w.tail.then(() => this.call(w, input, bound));
     w.tail = started.catch(() => {});
     return started;
   }
 
   /** Run one call on a module's worker, under `bound`. Never rejects: a dead worker, a
    *  failed reload and a deadline kill all give the same empty answer a trap does. */
-  private async call(w: WasmModuleRef, payload: Uint8Array, bound: number): Promise<ModuleResult> {
-    // Released while this call waited its turn: loading would start a worker only to kill it.
-    if (w.dead) return MODULE_FAILED;
+  private async call(w: WasmModuleRef, input: ArrayBuffer, bound: number): Promise<ModuleResult> {
     // After a kill or crash there is no worker, so load a fresh instance with clean state.
-    // Calls chain on `tail`, so this is the only load in flight. A failed load has killed
-    // what it spawned; this call answers empty and the next one retries.
-    const worker = w.worker ?? await this.load(w).catch(() => null);
-    if (worker === null) {
-      w.worker = null;
-      return MODULE_FAILED;
-    }
-    // Own an exact-sized, transferable buffer even when the caller passed a Node Buffer.
-    const input = new Uint8Array(payload);
-    return new Promise<ModuleResult>((resolve) => {
-      const done = exchange(worker, bound, () => {
-        // The module overran its bound. Kill the worker (the only interrupt that works
-        // mid-loop), answer empty, and let the next call load a fresh one. The caller is
-        // billed the full bound, so a guest looping on a wedged module exhausts its budget.
-        // Every other path that retires this worker settles the call first and clears
-        // this timer, so the worker here is still the current one.
-        answer(w, { bytes: null, ms: bound });
-        w.worker = null;
-        worker.kill();
-      });
-      w.pending = (r) => {
-        done();
-        resolve(r);
-      };
-      worker.post({ type: "call", payload: input.buffer }, [input.buffer]);
-    });
+    // Calls chain on `tail`, so this is the only load in flight. After a failed one this call
+    // answers empty and the next one retries.
+    if (!w.worker && !w.dead) await this.load(w).catch(() => {});
+    if (!w.worker) return MODULE_FAILED;
+    const m = await this.exchange(w, bound, { type: "call", payload: input }, [input]);
+    return m.type === "result" ? { bytes: m.bytes && new Uint8Array(m.bytes), ms: m.ms } : MODULE_FAILED;
   }
 
-  /** Kill a module's worker and settle any waiting call as empty, so no caller hangs. */
+  /** Kill a module's worker and settle any waiting call as empty, so no caller hangs. Marked
+   *  first, so a load still spawning kills its worker instead of attaching it. */
   private teardown(ref: WasmModuleRef): void {
-    // Mark first: a load may be in flight, and when it finishes it must kill what it
-    // spawned instead of attaching it.
     ref.dead = true;
-    answer(ref, MODULE_FAILED);
-    ref.worker?.kill();
-    ref.worker = null;
+    retire(ref, { type: "failed", message: "released" });
   }
 }

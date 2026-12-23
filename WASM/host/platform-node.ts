@@ -3,6 +3,7 @@
 // blob's script on it (loader-node.ts), and the Node library runs the same host in-process
 // (shell-node.ts).
 
+import { once } from "node:events";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { createServer, connect as tcpConnect, type Server, type Socket } from "node:net";
@@ -33,25 +34,9 @@ function localAddress(path: string): string | null {
   return name;
 }
 /** Whether something answers at a local address, so a live socket is never replaced. */
-function answers(addr: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const s = tcpConnect({ path: addr });
-    s.once("connect", () => { s.destroy(); resolve(true); });
-    s.once("error", () => resolve(false));
-  });
-}
-/** Listen on a path or pipe, the socket owner-only from the moment it is bound: a chmod
- *  after would leave a window, and a connection accepted in it would stay. */
-function listenPrivate(server: Server, addr: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    server.once("error", reject);
-    const umask = PIPES ? null : process.umask(0o177);
-    try {
-      server.listen(addr, () => { server.removeListener("error", reject); resolve(); });
-    } finally {
-      if (umask !== null) process.umask(umask);
-    }
-  });
+async function answers(addr: string): Promise<boolean> {
+  const s = tcpConnect({ path: addr });
+  try { await once(s, "connect"); return true; } catch { return false; } finally { s.destroy(); }
 }
 
 /** A Node platform over the package's own host blob. `argv` is the operator's command line,
@@ -77,11 +62,9 @@ export function nodePlatform(argv: string[] = []): Required<Platform> {
 
   // ── sockets ────────────────────────────────────────────────────────────────
   const sockets = new Map<number, Socket>();
-  /** Sockets closed gracefully, still flushing: each is reported closed once it is gone. */
-  const lingering = new Map<number, Socket>();
   const servers: Server[] = [];
-  let socketSeq = 0, localSeq = 0;
-  let limits: { graceMs: number; events: NetDispatchers } | null = null;
+  let socketSeq = 0, localSeq = 0, graceMs = 0;
+  let events!: NetDispatchers;
 
   /** One socket under the ABI's rules: the first read may start at once and each later one
    *  waits for `resume`, and a close is reported unless the host made it hard. */
@@ -89,55 +72,51 @@ export function nodePlatform(argv: string[] = []): Required<Platform> {
     const id = ++socketSeq;
     sockets.set(id, socket);
     socket.on("data", (chunk: Buffer) => {
-      // A lingering socket drops what it reads unpaused, so it sees the peer's FIN.
-      if (sockets.get(id) !== socket) return;
       socket.pause();
-      limits!.events.deliver(id, new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+      events.deliver(id, new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength));
     });
-    const gone = () => {
-      // A hard local close dropped the entry first, so it is not reported.
-      if (!sockets.delete(id) && !lingering.delete(id)) return;
-      limits!.events.closed(id);
-    };
+    // A hard local close dropped the entry first, so it is not reported.
+    const gone = () => { if (sockets.delete(id)) events.closed(id); };
     socket.on("close", gone);
     socket.on("error", gone);
     return id;
   }
 
+  /** Keep a server that is binding: a failure to bind throws, and a failed accept later
+   *  (EMFILE and the like) loses that connection, not the listener. */
+  async function serve(server: Server, name: string): Promise<void> {
+    await once(server, "listening");
+    server.on("error", (err) => { console.error(`[net] accept on ${name}: ${errMessage(err)}`); });
+    servers.push(server);
+  }
+
   const net: PlatformNet = {
-    install(graceMs, events) {
-      limits = { graceMs, events };
+    install(closeGraceMs, dispatchers) {
+      graceMs = closeGraceMs;
+      events = dispatchers;
     },
     connect: (host, port) => adopt(tcpConnect(port, host)),
-    listen: (hostname, port) => new Promise<number>((resolve, reject) => {
-      const server = createServer((socket) => {
-        // The IP alone: the transport's half-open budget groups by source IP.
-        const remoteAddr = socket.remoteAddress ?? "";
-        const id = adopt(socket);
-        limits!.events.accept(bound, id, remoteAddr);
-      });
-      let bound = 0;
-      server.once("error", reject);
-      server.listen(port, hostname, () => {
-        server.removeListener("error", reject);
-        bound = (server.address() as { port: number }).port;
-        // A failed accept (EMFILE and the like) loses that connection, not the listener.
-        server.on("error", (err) => { console.error(`[net] accept on ${hostname}:${bound}: ${errMessage(err)}`); });
-        servers.push(server);
-        resolve(bound);
-      });
-    }),
+    async listen(hostname, port) {
+      // The IP alone: the transport's half-open budget groups by source IP.
+      const server = createServer((socket) => { events.accept(bound(), adopt(socket), socket.remoteAddress ?? ""); });
+      const bound = () => (server.address() as { port: number }).port;
+      server.listen(port, hostname);
+      await serve(server, `${hostname}:${port}`);
+      return bound();
+    },
     async listenLocal(path) {
       const live = localAddress(path);
       if (live !== null && await answers(live)) throw new Error(`${path}: a node already listens there`);
       const addr = PIPES ? `\\\\.\\pipe\\seedkernel-${randomBytes(16).toString("hex")}` : path;
       if (!PIPES) rmSync(path, { force: true });
       const key = -++localSeq;
-      const server = createServer((socket) => { limits!.events.accept(key, adopt(socket), "local"); });
-      await listenPrivate(server, addr);
+      const server = createServer((socket) => { events.accept(key, adopt(socket), "local"); });
+      // Owner-only from the moment it is bound: a chmod after would leave a window, and a
+      // connection accepted in it would stay.
+      const umask = PIPES ? null : process.umask(0o177);
+      try { server.listen(addr); } finally { if (umask !== null) process.umask(umask); }
+      await serve(server, path);
       if (PIPES) writeFileSync(path, addr, { mode: 0o600 });
-      server.on("error", (err) => { console.error(`[net] accept on ${path}: ${errMessage(err)}`); });
-      servers.push(server);
       return key;
     },
     // A path naming no pipe still answers an id, whose socket fails and reports closed.
@@ -146,21 +125,21 @@ export function nodePlatform(argv: string[] = []): Required<Platform> {
     buffered: (id) => sockets.get(id)?.writableLength ?? 0,
     resume: (id) => { sockets.get(id)?.resume(); },
     close(id, graceful) {
-      const socket = sockets.get(id) ?? lingering.get(id);
+      const socket = sockets.get(id);
       if (!socket) return;
-      sockets.delete(id);
-      lingering.delete(id);
       if (!graceful) {
+        sockets.delete(id);
         socket.destroy();
         return;
       }
       // end() flushes what is queued and sends FIN; the grace covers a peer that never
       // closes its side. Until it is gone the socket is reported open, so the driver
-      // counts it (services/link.ts). A paused socket never reads that FIN, so it reads on.
-      lingering.set(id, socket);
+      // counts it (services/link.ts). A paused socket never reads that FIN, so it reads on,
+      // dropping what comes.
+      socket.removeAllListeners("data");
       socket.end();
       socket.resume();
-      setTimeout(() => socket.destroy(), limits!.graceMs).unref();
+      setTimeout(() => socket.destroy(), graceMs).unref();
     },
     closeListeners() {
       for (const server of servers.splice(0)) server.close();
