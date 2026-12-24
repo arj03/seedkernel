@@ -1,6 +1,6 @@
 module seedkernel
 
-go 1.25.0
+go 1.27.5
 
 require github.com/tetratelabs/wazero v1.12.0
 

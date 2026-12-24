@@ -381,7 +381,8 @@ func TestSockChannelCloseWhileDialing(t *testing.T) {
 // TestSockChannelCloseCancelsDial checks that closing a channel whose dial never connects
 // ends the dial, rather than leaving its goroutine and fd until the OS gives up (~2 min).
 // 192.0.2.1 is TEST-NET-1, which is never routed; on a machine with no route at all the
-// dial fails at once and the test passes trivially.
+// dial fails at once and the test passes trivially. It looks for a dial in progress, since an
+// earlier test may have left a connected channel's goroutines running.
 func TestSockChannelCloseCancelsDial(t *testing.T) {
 	c := newTestDialChannel("192.0.2.1:9", func([]byte) {}, func() {})
 	time.Sleep(50 * time.Millisecond) // let the dial start
@@ -389,7 +390,7 @@ func TestSockChannelCloseCancelsDial(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		buf := make([]byte, 1<<20)
-		if !strings.Contains(string(buf[:runtime.Stack(buf, true)]), "newDialChannel.func1") {
+		if !strings.Contains(string(buf[:runtime.Stack(buf, true)]), "DialContext") {
 			return
 		}
 		if time.Now().After(deadline) {
