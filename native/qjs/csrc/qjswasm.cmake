@@ -3,10 +3,12 @@
 # and realm.c against it as a WASI reactor and exports exactly the calls their embedders
 # make: the Go bridge (QJS_*) and the shared realm driver (R_*).
 
-# Optimized for size (-Os): every page downloads this engine in the host blob. Against -O3
-# it is half the code (623 against 960 KB stripped) for about 3% on a native round trip
-# and 6% on a guest dispatch; -Oz saved another 80 KB for 12% and 18%.
-set(CMAKE_BUILD_TYPE "MinSizeRel" CACHE STRING "" FORCE)
+# Optimized for speed (-O2), since a node runs its host and guests as bytecode in this
+# engine, but inlining less than -O2 does, since every page downloads it too. Gzipped it is
+# 306 KB: -Os is 277 and runs ~8% more instructions on a transfer, plain -O2 is 350 and runs
+# ~3% fewer. The limit goes to the LTO link as well (below), where most inlining happens.
+set(CMAKE_BUILD_TYPE "Release" CACHE STRING "" FORCE)
+set(CMAKE_C_FLAGS_RELEASE "-O2 -DNDEBUG -mllvm -inline-threshold=75" CACHE STRING "" FORCE)
 set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON) # -flto for clang/wasm-ld
 
 # Named against this file's own directory: the engine is a throwaway checkout under
@@ -26,6 +28,7 @@ target_link_libraries(qjswasm qjs)
 # A reactor: the Go bridge runs `_initialize` once and then calls exports at will.
 target_link_options(qjswasm PRIVATE
     -mexec-model=reactor
+    "LINKER:-mllvm,-inline-threshold=75"
     "LINKER:--stack-first"
     "LINKER:-z,stack-size=2097152"
     "LINKER:--initial-memory=3407872"
@@ -56,6 +59,7 @@ target_link_options(qjswasm PRIVATE
 
     "LINKER:--export=QJS_NewArrayBuffer"
     "LINKER:--export=QJS_GetBytes"
+    "LINKER:--export=QJS_GetLent"
 
     "LINKER:--export=QJS_NewFunction"
     "LINKER:--export=QJS_Call"

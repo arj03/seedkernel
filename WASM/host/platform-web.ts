@@ -15,6 +15,7 @@ import type { EngineImports, EngineInstance } from "./engine-realm.js";
 import type { RawFiles } from "../services/fs-files.js";
 import type { Platform } from "./platform.js";
 import type { HostBridge, Symmetric, WholeEngine } from "./abi.js";
+import { held } from "./util.js";
 
 /** The parts of a host blob, unchecked: a page's own code can run on the blob's wasm
  *  without fetching it again (its libsodium.wasm, under its own glue). */
@@ -81,7 +82,7 @@ export const syncWebEngine = (wasm: Uint8Array, imports: EngineImports): EngineI
     },
     read: (ptr, len) => new Uint8Array(memory.buffer, ptr, len).slice(),
     view: (ptr, len) => new Uint8Array(memory.buffer, ptr, len),
-    write: (ptr, bytes) => { new Uint8Array(memory.buffer).set(bytes, ptr); },
+    write: (ptr, bytes) => { new Uint8Array(memory.buffer).set(held(bytes), ptr); },
     // Nothing to release: the instance goes with its last reference.
     dispose: () => {},
   };

@@ -1,4 +1,5 @@
 // Small helpers shared across the runtime host. No dependencies.
+import type { EngineInstance } from "./engine-realm.js";
 
 /** A value representable by the manifest's signed JSON encoding. App configuration is
  *  schema-free here: its shape and meaning belong to the bundle that reads it. */
@@ -37,6 +38,30 @@ export const HOST_CALLER = new Uint8Array(33);
 /** Bytes as one buffer, or as parts that go back to back: a realm copies parts in one by
  *  one (engine-realm.ts `stage`), so whoever frames bytes need not concatenate them. */
 export type Parts = Uint8Array | readonly Uint8Array[];
+
+/** `length` bytes at `ptr` in an engine instance's memory, which a platform that can hand
+ *  the host no view of it (`EngineTable.engineLends`) takes in place of bytes in any call. A
+ *  realm lends a large payload this way, so what a handler only passes on never leaves it.
+ *  Good until the instance next runs, as a view is. */
+export class Lent {
+  constructor(readonly engine: number, readonly ptr: number, readonly length: number,
+    private readonly mem: Pick<EngineInstance, "read">) {}
+  subarray(from: number, to = this.length): Lent {
+    return new Lent(this.engine, this.ptr + from, to - from, this.mem);
+  }
+  /** A copy, for what the host reads itself. */
+  slice(from = 0, to = this.length): Uint8Array {
+    return this.mem.read(this.ptr + from, to - from);
+  }
+}
+/** Bytes to read or pass on before the call that brought them returns. */
+export type Window = Uint8Array | Lent;
+/** Bytes a handler reads itself: a lent window's, copied out. */
+export const held = (w: Window): Uint8Array => (w instanceof Lent ? w.slice() : w);
+
+/** Where a handler writes its answer in the realm that asked: `head`, then a window of
+ *  `len` bytes for the rest. A later call takes the place of an earlier one. */
+export type Into = (len: number, head?: Uint8Array) => Lent;
 
 /** A platform answer that may come now or later. */
 export type Maybe<T> = T | Promise<T>;

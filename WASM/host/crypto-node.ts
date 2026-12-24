@@ -11,6 +11,7 @@ import { engineSodium, type HostSodium } from "./sodium-engine.js";
 import { randomBytes, syncWebEngine } from "./platform-web.js";
 import { readHostBlob } from "./host-blob.js";
 import type { Symmetric } from "./abi.js";
+import { held } from "./util.js";
 
 /** The host's crypto, the ML-DSA-65 signing half a bundle author needs (§12.4) included. */
 export type HostCrypto = HostSodium;
@@ -43,7 +44,7 @@ export const nodeSymmetric: Symmetric = {
       return null;
     }
   },
-  sha256: (msg) => createHash("sha256").update(msg).digest(),
+  sha256: (msg) => createHash("sha256").update(held(msg)).digest(),
 };
 
 let crypto: HostCrypto | undefined;

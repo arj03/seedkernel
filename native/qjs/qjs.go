@@ -11,11 +11,14 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"os"
+	"runtime"
 	"sync"
 	"time"
 
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
+	"github.com/tetratelabs/wazero/experimental"
 )
 
 // goFunc is a Go function exposed to JS via (*Context).Function. A call short of an
@@ -148,7 +151,7 @@ func New(wasm []byte, opts ...Option) (rt *Runtime, err error) {
 		return rt, fmt.Errorf("host module: %w", err)
 	}
 
-	code, err := rt.wrt.CompileModule(ctx, wasm)
+	code, err := CompileModule(ctx, rt.wrt, wasm)
 	if err != nil {
 		return rt, fmt.Errorf("compile qjs.wasm: %w", err)
 	}
@@ -200,6 +203,22 @@ var (
 func SharedCache() wazero.CompilationCache {
 	cacheOnce.Do(func() { cache = wazero.NewCompilationCache() })
 	return cache
+}
+
+// CompileModule compiles wasm on up to four cores, since compiling is most of a node's boot.
+// The loader runs on one P (main.go), so more are lent for the compile and taken back after
+// it. An explicit GOMAXPROCS is kept.
+func CompileModule(ctx context.Context, r wazero.Runtime, wasm []byte) (wazero.CompiledModule, error) {
+	procs := runtime.GOMAXPROCS(0)
+	workers := procs
+	if os.Getenv("GOMAXPROCS") == "" {
+		workers = min(runtime.NumCPU(), 4)
+		if workers > procs {
+			runtime.GOMAXPROCS(workers)
+			defer runtime.GOMAXPROCS(procs)
+		}
+	}
+	return r.CompileModule(experimental.WithCompilationWorkers(ctx, workers), wasm)
 }
 
 // ── WASI ──────────────────────────────────────────────────────────────────────

@@ -101,6 +101,31 @@ func installSymmetric(qc *qjs.Context, b qjs.Value) {
 		}
 		return qc.NewArrayBuffer(out), nil
 	}))
+	// The same two with the answer written in place, into a window of its size (engine.go lent).
+	b.SetPropertyStr("aesGcmSealInto", qc.Function(func(qc *qjs.Context, a []qjs.Value) (qjs.Value, error) {
+		key, nonce, ad, pt, err := args(a)
+		if err != nil {
+			return qjs.Value{}, err
+		}
+		into, err := a[4].View()
+		if err != nil || len(into) != len(pt)+16 {
+			return qjs.Value{}, errors.New("aes: no window for the answer")
+		}
+		keys.gcm(key).Seal(into[:0], nonce, pt, ad)
+		return qjs.Value{}, nil
+	}))
+	b.SetPropertyStr("aesGcmOpenInto", qc.Function(func(qc *qjs.Context, a []qjs.Value) (qjs.Value, error) {
+		key, nonce, ad, ct, err := args(a)
+		if err != nil {
+			return qjs.Value{}, err
+		}
+		into, err := a[4].View()
+		if err != nil || len(into)+16 != len(ct) {
+			return qjs.Value{}, errors.New("aes: no window for the answer")
+		}
+		_, err = keys.gcm(key).Open(into[:0], nonce, ct, ad)
+		return qc.NewBool(err == nil), nil
+	}))
 	b.SetPropertyStr("sha256", qc.Function(func(qc *qjs.Context, a []qjs.Value) (qjs.Value, error) {
 		msg, err := a[0].View()
 		if err != nil {

@@ -6,7 +6,7 @@ import { appScopeFor, FreshnessMarks, genesisHash, reachesLink, verifyBundle, lo
 import { createGuestSeam, GUEST_ENTRYPOINTS, KIND_ENTRYPOINTS, type SeamCrypto, type HostCall, type LocalCall } from "./guest-seam.js";
 import { createSlotTable } from "./slot-table.js";
 import { DEFAULT_GUEST_DEADLINE_MS, DEFAULT_MAX_OUTSTANDING_HOST_CALL_BYTES, DEFAULT_MAX_OUTSTANDING_HOST_CALLS, DEFAULT_REALM_MEMORY_BYTES } from "./wasm-limits.js";
-import { concatBytes, enc, fromHex, toHex, isHex64, isRecord, errMessage, EMPTY, CALLER_APP, CALLER_PEER, HOST_CALLER } from "./util.js";
+import { concatBytes, enc, fromHex, toHex, isHex64, isRecord, errMessage, EMPTY, CALLER_APP, CALLER_PEER, HOST_CALLER, type Parts } from "./util.js";
 import { sendProtocol } from "./op-frame.js";
 import { type CausalClock, type Realm, type RealmFactory } from "./realm-queue.js";
 import type { Keypair } from "./subkeys.js";
@@ -117,7 +117,7 @@ export interface AppHandle extends LoadedBundle {
   appScope: string;
   /** Loopback invoke into the slot this install created. Rejects once that slot is
    *  disposed, including by a replacement, which returns its own handle. */
-  invoke(payload: Uint8Array, deadlineMs?: number): Promise<Uint8Array>;
+  invoke(payload: Parts, deadlineMs?: number): Promise<Uint8Array>;
 }
 
 // Re-exported so a target gets the fs view from the same module as bootShell.
@@ -303,9 +303,9 @@ export async function bootShell(opts: BootShellOptions): Promise<BootResult> {
   /** Enter a committed slot as `caller`, the envelope's `[kind u8][caller 32]`, with
    *  `body`. Host events the host frames itself (a wake, a link event) and a peer request
    *  enter through `realm.call` directly. */
-  const enter = (slot: AppSlot, caller: Uint8Array, body: Uint8Array,
+  const enter = (slot: AppSlot, caller: Uint8Array, body: Parts,
     deadlineMs?: number, causalClock?: CausalClock): Promise<Uint8Array> =>
-    slot.realm!.call([caller, body], deadlineMs, causalClock);
+    slot.realm!.call(body instanceof Uint8Array ? [caller, body] : [caller, ...body], deadlineMs, causalClock);
   /** A local service id's claimant, entered as `caller` (`HOST_CALLER`, or an app's kind
    *  and id), resolved at call time so a service installed or replaced later is found. */
   const callLocal = (caller: Uint8Array): LocalCall => (id, payload, deadlineMs, causalClock) => {
@@ -380,13 +380,14 @@ export async function bootShell(opts: BootShellOptions): Promise<BootResult> {
     // A candidate's top level runs before commit, so every seam call is refused until the
     // slot is active, and disposing a failed candidate has nothing to undo. Top level can
     // still initialize from `HOST`, `APP` and `LOCAL`.
-    const seam: HostCall = (name, payload, budget) => {
+    const seam: HostCall = (name, payload, budget, into) => {
       if (!slot.active) {
         throw new Error(`shell: '${name}' is refused until this bundle's installation commits`);
       }
-      return fullSeam(name, payload, budget);
+      return fullSeam(name, payload, budget, into);
     };
     seam.borrows = fullSeam.borrows;
+    seam.lends = fullSeam.lends;
     return seam;
   };
   const doUninstall = (app: string) => {

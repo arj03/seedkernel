@@ -137,6 +137,18 @@ func exposeBridge(qc *qjs.Context) {
 		return qjs.Value{}, err
 	}))
 	installSymmetric(qc, b)
+	// The engine's own UTF-8, for the script's TextEncoder and TextDecoder
+	// (host/native-polyfills.ts).
+	b.SetPropertyStr("utf8Encode", qc.Function(func(qc *qjs.Context, args []qjs.Value) (qjs.Value, error) {
+		return qc.NewArrayBuffer([]byte(args[0].String())), nil
+	}))
+	b.SetPropertyStr("utf8Decode", qc.Function(func(qc *qjs.Context, args []qjs.Value) (qjs.Value, error) {
+		bytes, err := args[0].View()
+		if err != nil {
+			return qjs.Value{}, err
+		}
+		return qc.NewString(string(bytes)), nil
+	}))
 	b.SetPropertyStr("random", qc.Function(func(qc *qjs.Context, args []qjs.Value) (qjs.Value, error) {
 		out := make([]byte, args[0].Int32())
 		crand.Read(out)

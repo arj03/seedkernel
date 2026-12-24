@@ -15,7 +15,7 @@ import type { SyncEngine } from "./sodium-engine.js";
 import type { PureModuleLoader } from "./bundle.js";
 import type { SyncRawFiles } from "../services/fs-files.js";
 import type { RawDatagrams } from "../services/datagrams.js";
-import type { Bytes, Maybe } from "./util.js";
+import type { Bytes, Lent, Maybe, Window } from "./util.js";
 
 /** The ABI version a loader implements and the host script requires. */
 export const PLATFORM_ABI = 6;
@@ -64,8 +64,12 @@ interface BridgeProcess {
   aesGcmSeal(key: Uint8Array, nonce: Uint8Array, ad: Uint8Array, pt: Uint8Array): Maybe<Bytes>;
   /** The plaintext of ciphertext ‖ tag, or null when the tag is wrong. */
   aesGcmOpen(key: Uint8Array, nonce: Uint8Array, ad: Uint8Array, ct: Uint8Array): Maybe<Bytes | null>;
+  /** The same two with the answer written at `into`, exactly its size, where the platform
+   *  lends (`EngineTable.engineLends`). `aesGcmOpenInto` answers whether the tag was right. */
+  aesGcmSealInto?(key: Uint8Array, nonce: Uint8Array, ad: Window, pt: Window, into: Lent): void;
+  aesGcmOpenInto?(key: Uint8Array, nonce: Uint8Array, ad: Window, ct: Window, into: Lent): boolean;
   /** SHA-256, natively. Optional: without it the host hashes with the blob's libsodium. */
-  sha256?(msg: Uint8Array): Bytes;
+  sha256?(msg: Window): Bytes;
 
   /** The running host blob (host-blob.ts), which carries the realm engine and the host's
    *  crypto. */
@@ -73,7 +77,7 @@ interface BridgeProcess {
 }
 
 /** The platform's symmetric primitives, which the host's crypto passes on. */
-export type Symmetric = Pick<BridgeProcess, "aesGcmSeal" | "aesGcmOpen" | "sha256">;
+export type Symmetric = Pick<BridgeProcess, "aesGcmSeal" | "aesGcmOpen" | "aesGcmSealInto" | "aesGcmOpenInto" | "sha256">;
 
 /** The engine whole, from a loader that can hand the host script objects. It cannot end a
  *  synchronous wasm call at a deadline, so it runs each private module in an isolate of its
@@ -107,7 +111,9 @@ export interface EngineTable {
   /** An exported global's value, or `null` when the instance exports none by that name. */
   engineGlobal(id: number, name: string): number | null;
   engineRead(id: number, ptr: number, len: number): Bytes;
-  engineWrite(id: number, ptr: number, bytes: Uint8Array): void;
+  engineWrite(id: number, ptr: number, bytes: Window): void;
+  /** Whether every call here that takes bytes also takes a `Lent` window (util.ts). */
+  readonly engineLends?: boolean;
   /** Zero `len` bytes at `ptr`, in place. */
   engineFill(id: number, ptr: number, len: number): void;
   engineDispose(id: number): void;

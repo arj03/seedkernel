@@ -8,21 +8,30 @@
 import { utf8Decode, utf8Encode } from "./utf8.js";
 
 /** The `bridge` members this file uses (abi.ts declares the whole of it). */
-declare const bridge: { log(line: string): void };
+declare const bridge: {
+  log(line: string): void;
+  /** The engine's own UTF-8, on well-formed strings. */
+  utf8Encode?(s: string): ArrayBuffer;
+  utf8Decode?(bytes: Uint8Array): string;
+};
 
 const web = globalThis as { TextEncoder?: unknown; TextDecoder?: unknown; console?: unknown };
 
-// The guests' codec, so the host and its guests agree on every string.
+// The loader's codec, which is the engine's, or else the guests' own loops.
+const encode = bridge.utf8Encode
+  ? (s: string) => new Uint8Array(bridge.utf8Encode!((s as string & { toWellFormed(): string }).toWellFormed()))
+  : utf8Encode;
+const decode = bridge.utf8Decode ?? utf8Decode;
 if (web.TextEncoder === undefined) {
   web.TextEncoder = class TextEncoder {
-    encode(input: string): Uint8Array { return utf8Encode(String(input)); }
+    encode(input: string): Uint8Array { return encode(String(input)); }
   };
 }
 
 if (web.TextDecoder === undefined) {
   web.TextDecoder = class TextDecoder {
     decode(buf?: ArrayBuffer | ArrayLike<number>): string {
-      return utf8Decode(buf instanceof Uint8Array ? buf : new Uint8Array(buf ?? []));
+      return decode(buf instanceof Uint8Array ? buf : new Uint8Array(buf ?? []));
     }
   };
 }

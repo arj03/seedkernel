@@ -1,4 +1,4 @@
-github.com/arj03/wazero v0.0.0-20261215200032-57bcd59342e0 h1:vavZGGF29I7byvWXdibqpeJx+rF2RMpWZeBLRzpechY=
-github.com/arj03/wazero v0.0.0-20261215200032-57bcd59342e0/go.mod h1:LvKtzl2RqO4gyF27BiXU+nKAjcV8f38U+kP/q2vgxh0=
+github.com/arj03/wazero v0.0.0-20261224185955-defd354cec38 h1:4p/PahU4dNGuA4HVOondas5ndxUlWjg1Zc2fWim2kK8=
+github.com/arj03/wazero v0.0.0-20261224185955-defd354cec38/go.mod h1:LvKtzl2RqO4gyF27BiXU+nKAjcV8f38U+kP/q2vgxh0=
 golang.org/x/sys v0.46.0 h1:noSf2Fq6F8DBgS+LysIkx7rIExoNHJsxOAtPp4rthXw=
 golang.org/x/sys v0.46.0/go.mod h1:4GL1E5IUh+htKOUEOaiffhrAeqysfVGipDYzABqnCmw=

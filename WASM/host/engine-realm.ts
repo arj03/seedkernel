@@ -14,7 +14,7 @@ import {
   DEFAULT_MAX_OUTSTANDING_HOST_CALLS,
   DEFAULT_REALM_MEMORY_BYTES,
 } from "./wasm-limits.js";
-import { dec, enc, errMessage, type Parts } from "./util.js";
+import { dec, enc, errMessage, type Into, type Lent, type Parts, type Window } from "./util.js";
 import { CallBudget, guestPreamble, type Spend } from "./guest-seam.js";
 import {
   createDeadlineQueue, monotonicMs, serializeCalls, settleByDeadline,
@@ -41,7 +41,9 @@ export interface EngineInstance {
   /** Where the platform can lend one: a view of memory without a copy, valid until the
    *  instance next runs. */
   view?(ptr: number, len: number): Uint8Array;
-  write(ptr: number, bytes: Uint8Array): void;
+  write(ptr: number, bytes: Window): void;
+  /** Where the platform takes one in place of bytes: a window on memory, not read out. */
+  lend?(ptr: number, len: number): Lent;
   dispose(): void;
 }
 
@@ -130,6 +132,18 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
     // when it grows, and realm.c passes the address with every import that grew it.
     let bufPtr = 0;
     let bufLen = -1;
+    /** `len` bytes on the realm's heap, which the guest receives next (realm.c `R_Arg`). */
+    const answerAt = (len: number): number => {
+      const to = R_Arg(len);
+      if (to === 0) throw new Error("guest: realm out of memory");
+      return to;
+    };
+    const into: Into = (len, head) => {
+      const at = answerAt((head ? head.length : 0) + len);
+      if (!head) return inst.lend!(at, len);
+      inst.write(at, head);
+      return inst.lend!(at + head.length, len);
+    };
     /** Stage bytes in the exchange buffer, parts back to back, answering their length.
      *  `toGuest` bytes are the guest's next argument or answer, and large ones are staged
      *  in the buffer it will hold. */
@@ -140,10 +154,8 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
       if (one) len = bytes.length;
       else for (let i = 0; i < bytes.length; i++) len += bytes[i].length;
       let to = bufPtr;
-      if (toGuest && len >= HAND_OVER_BYTES) {
-        to = R_Arg(len);
-        if (to === 0) throw new Error("guest: realm out of memory");
-      } else if (len > bufLen) {
+      if (toGuest && len >= HAND_OVER_BYTES) to = answerAt(len);
+      else if (len > bufLen) {
         to = R_Buf(len);
         if (to === 0) throw new Error("guest: realm out of memory");
         bufPtr = to;
@@ -219,7 +231,9 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
             }
             const nameBytes = nameLen < 0 ? -nameLen : nameLen;
             const lent = inst.view?.(buf, nameBytes + payloadLen);
-            let bytes = lent ?? inst.read(buf, nameBytes + payloadLen);
+            // A large payload is not read out until its handler is known to need it.
+            const large = inst.lend !== undefined && payloadLen >= HAND_OVER_BYTES;
+            let bytes = lent ?? inst.read(buf, large ? nameBytes : nameBytes + payloadLen);
             const name = nameLen >= 0
               ? String.fromCharCode.apply(null, bytes.subarray(0, nameLen) as unknown as number[])
               : dec.decode(bytes.subarray(0, nameBytes));
@@ -230,7 +244,11 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
             const made = active;
             // With no time left in the segment, this refuses.
             const budget = new CallBudget(remainingMs < 0 ? Infinity : remainingMs, made.causalClock, made);
-            const result = opts.hostCall(name, bytes.subarray(nameBytes), budget);
+            const lend = large && opts.hostCall.lends?.(name);
+            const payload = lend ? inst.lend!(buf + nameBytes, payloadLen)
+              : large ? inst.read(buf + nameBytes, payloadLen) : bytes.subarray(nameBytes);
+            const result = opts.hostCall(name, payload, budget, lend ? into : undefined);
+            if (typeof result === "number") return (result << 2) | ANSWERED;
             if (!(result instanceof Promise)) return (stage(result, true) << 2) | ANSWERED;
             settleByDeadline(hostCalls, budget.remainingMs, result, HOST_CALL_LATE,
               (answer, error) => settle(callId, answer, error, made));

@@ -1,15 +1,15 @@
 // `host.call(name, bytes)` (§12.2). One map per realm, built at construction from what
 // the bundle declares, so an undeclared service has no handler at all (§12.1). Each host
 // service's handlers live with its backend in services/; this file knows none of them.
-import { readU32BE, concatBytes, u8, ONE, ZERO, type Bytes, type Parts } from "./util.js";
+import { readU32BE, concatBytes, held, Lent, u8, EMPTY, ONE, ZERO, type Bytes, type Into, type Parts, type Window } from "./util.js";
 import type { Symmetric } from "./abi.js";
 import { isService, type HostTransformName, type ServiceMethod, type ServiceName } from "./domains.js";
 import type { ModuleResult } from "./bundle.js";
 import { HOST_CALL_SPENT, type CausalClock } from "./realm-queue.js";
 
 /** The libsodium functions and platform primitives the host crypto names use. */
-export interface SeamCrypto extends Pick<Symmetric, "aesGcmSeal" | "aesGcmOpen"> {
-  sha256(msg: Uint8Array): Bytes;
+export interface SeamCrypto extends Omit<Symmetric, "sha256"> {
+  sha256(msg: Window): Bytes;
   crypto_sign_detached(message: Uint8Array, sk: Uint8Array): Uint8Array;
   crypto_sign_verify_detached(sig: Uint8Array, message: Uint8Array, pk: Uint8Array): boolean;
   randombytes_buf(n: number): Uint8Array;
@@ -17,7 +17,20 @@ export interface SeamCrypto extends Pick<Symmetric, "aesGcmSeal" | "aesGcmOpen">
 }
 
 /** Argument bytes in, response bytes out, inline or async. */
-export type SeamHandler = (payload: Uint8Array, budget: CallBudget) => Parts | Promise<Uint8Array>;
+export type SeamHandler = ((payload: Uint8Array, budget: CallBudget, into?: Into) => SeamAnswer) & {
+  /** It takes a `Lent` payload too (`lendable`). */
+  readonly lends?: true;
+};
+/** Bytes, or how many the handler wrote through `into`. */
+type SeamAnswer = Parts | number | Promise<Uint8Array>;
+
+/** A handler that is done with its payload when it returns and reads little of it itself, so
+ *  a large one can stay in the realm that sent it, on a platform that lends (util.ts
+ *  `Lent`). It copies out what it reads (`held`) and hands the rest to the platform. With a
+ *  lent payload comes `into`, for an answer as large, which the platform then writes there. */
+export function lendable(fn: (payload: Window, budget: CallBudget, into?: Into) => SeamAnswer): SeamHandler {
+  return Object.assign(fn, { lends: true as const });
+}
 
 /** One host service's handlers (services/), exactly its `HOST_SERVICES` calls: a missing
  *  or extra method is a compile error. Every name contains a `/`, which module names
@@ -86,10 +99,12 @@ export class CallBudget {
  *  and the realm hands them to the guest in the frame that asked: no host promise, no
  *  deadline and no later turn, which is most of what a call costs. One that has to wait
  *  returns a Promise. The guest sees a Promise either way. */
-export type HostCall = ((name: string, payload: Uint8Array, budget: CallBudget) => Parts | Promise<Uint8Array>) & {
+export type HostCall = ((name: string, payload: Window, budget: CallBudget, into?: Into) => SeamAnswer) & {
   /** Whether `name`'s handler is done with its payload when it returns, so the realm may
    *  lend it a view of its memory instead of a copy (engine-realm.ts). Absent: never. */
   borrows?(name: string): boolean;
+  /** Whether `name`'s handler takes a `Lent` payload. Absent: none does. */
+  lends?(name: string): boolean;
 };
 
 export { HOST_TRANSFORM_NAMES } from "./domains.js";
@@ -102,23 +117,33 @@ type CryptoName = `crypto/${HostTransformName}`;
 function hostTransforms(sodium: SeamCrypto): Record<CryptoName, SeamHandler> {
   return {
     // [msg] -> 32 bytes.
-    "crypto/sha256": (a) => u8(sodium.sha256(a)),
+    "crypto/sha256": lendable((a) => u8(sodium.sha256(a))),
     // [npub 12][key 32][adLen u32][ad][msg] -> msg ‖ tag 16. Views, not copies: the
     // primitives read their arguments before they return, and this is the record layer's
     // hot path.
-    "crypto/aes256gcm/seal": (a) => {
+    "crypto/aes256gcm/seal": lendable((a, _budget, into) => {
       const { npub, key, ad, body } = aeadArgs(a, "seal");
-      const r = sodium.aesGcmSeal(key, npub, ad, body);
+      if (into) {
+        sodium.aesGcmSealInto!(key, npub, ad, body, into(body.length + TAG_BYTES));
+        return body.length + TAG_BYTES;
+      }
+      const r = sodium.aesGcmSeal(key, npub, held(ad), held(body));
       return r instanceof Promise ? r.then(u8) : u8(r);
-    },
+    }),
     // [npub 12][key 32][adLen u32][ad][ct ‖ tag] -> [1][pt] | [0]. A bad tag is an answer;
     // a mis-framed call throws.
-    "crypto/aes256gcm/open": (a) => {
+    "crypto/aes256gcm/open": lendable((a, _budget, into) => {
       const { npub, key, ad, body } = aeadArgs(a, "open");
-      const r = sodium.aesGcmOpen(key, npub, ad, body);
+      if (into && body.length >= TAG_BYTES) {
+        const n = body.length - TAG_BYTES;
+        if (sodium.aesGcmOpenInto!(key, npub, ad, body, into(n, ONE))) return 1 + n;
+        into(0, ZERO);
+        return 1;
+      }
+      const r = sodium.aesGcmOpen(key, npub, held(ad), held(body));
       if (!(r instanceof Promise)) return r === null ? ZERO : [ONE, u8(r)];
       return r.then((pt) => (pt === null ? ZERO : concatBytes([ONE, u8(pt)])));
-    },
+    }),
     // [n u32] -> n bytes of host entropy.
     "crypto/random": (a) => {
       const n = readU32BE(a, 0);
@@ -232,15 +257,17 @@ globalThis.__start = (id, argBuf) => {
 // The realm's memory limit does not cover host allocations, so the seam caps them itself.
 const MAX_RANDOM_BYTES = 1 << 20; // 1 MiB per crypto/random call
 
+const TAG_BYTES = 16;
 /** The AEAD names' framing, `[npub 12][key 32][adLen u32][ad][body]`. */
-function aeadArgs(a: Uint8Array, op: string): { npub: Uint8Array; key: Uint8Array; ad: Uint8Array; body: Uint8Array } {
+function aeadArgs(a: Window, op: string): { npub: Uint8Array; key: Uint8Array; ad: Window; body: Window } {
   if (a.length < 48) throw new Error(`guest-seam: aes256gcm/${op} wants [npub 12][key 32][adLen u32][ad][bytes]`);
-  const adLen = readU32BE(a, 44);
+  const head = a instanceof Lent ? a.slice(0, 48) : a;
+  const adLen = readU32BE(head, 44);
   if (adLen > a.length - 48) throw new Error(`guest-seam: aes256gcm/${op} associated data runs past the call`);
   return {
-    npub: a.subarray(0, 12),
-    key: a.subarray(12, 44),
-    ad: a.subarray(48, 48 + adLen),
+    npub: head.subarray(0, 12),
+    key: head.subarray(12, 44),
+    ad: adLen === 0 ? EMPTY : a.subarray(48, 48 + adLen),
     body: a.subarray(48 + adLen),
   };
 }
@@ -288,11 +315,13 @@ export function createGuestSeam({ sodium, requires, services, callLocal, modules
       });
     });
   }
-  const seam: HostCall = (name, payload, budget) => {
+  const seam: HostCall = (name, payload, budget, into) => {
     const route = routes.get(name);
     if (!route) throw new Error("guest-seam: no such name " + name + " (not crypto, a module, or declared in guest.requires)");
-    return route(payload, budget);
+    // Only a route that takes a window is sent one (`lends`).
+    return route(payload as Uint8Array, budget, into);
   };
+  seam.lends = (name) => routes.get(name)?.lends === true;
   // The crypto transforms, `identity` and `fs` answer inline and keep nothing of their
   // payload, and a module's is copied to it in the call.
   seam.borrows = (name) => modules.names.has(name) || name.startsWith("crypto/") || name.startsWith("identity/") || name.startsWith("fs/");

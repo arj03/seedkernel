@@ -86,6 +86,22 @@ func newInboundChannel(conn net.Conn, onMsg func([]byte, chan<- struct{}), onClo
 	return c
 }
 
+// sendBufs holds large send buffers between sends: a fresh one for each was faulted in and
+// collected every time. Small sends allocate, so none of them sits in a large buffer.
+var sendBufs sync.Pool
+
+const pooledSend = 64 << 10
+
+// sendCopy is a copy of b for send, which recycles it once it is written.
+func sendCopy(b []byte) []byte {
+	if len(b) >= pooledSend {
+		if buf, _ := sendBufs.Get().(*[]byte); buf != nil && cap(*buf) >= len(b) {
+			return append((*buf)[:0], b...)
+		}
+	}
+	return append([]byte(nil), b...)
+}
+
 // send queues bytes for the writer and takes ownership of them. A send on a dead channel
 // is dropped. There is no refusal here: `LinkOutboundOwner` (services/link.ts)
 // bounds a link against buffered() before it sends.
@@ -223,16 +239,21 @@ func (c *sockChannel) writeMsgs(batch [][]byte) int {
 	for _, b := range batch {
 		total += len(b)
 	}
+	var err error
 	if len(batch) == 1 {
-		if _, err := c.conn.Write(batch[0]); err != nil {
-			c.fail()
-		}
-		return total
+		_, err = c.conn.Write(batch[0])
+	} else {
+		// net.Buffers consumes its slice, so not the batch itself.
+		bufs := append(net.Buffers(nil), batch...)
+		_, err = bufs.WriteTo(c.conn)
 	}
-	// net.Buffers consumes the slice header; the batch already left the queue.
-	bufs := net.Buffers(batch)
-	if _, err := bufs.WriteTo(c.conn); err != nil {
+	if err != nil {
 		c.fail()
+	}
+	for _, b := range batch {
+		if cap(b) >= pooledSend {
+			sendBufs.Put(&b)
+		}
 	}
 	return total
 }

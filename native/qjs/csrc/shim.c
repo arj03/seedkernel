@@ -267,15 +267,17 @@ JSValue QJS_NewArrayBuffer(JSContext *ctx, size_t len)
 }
 
 /* The bytes an ArrayBuffer or a TypedArray covers, packed; all ones with the exception
-   pending. Read from the engine's own slots, with no property lookup, so no JS runs and
-   nothing the caller set on the object is trusted. The address is live storage, valid
-   until JS next runs. */
+   pending, or one less, and none pending, for a value that is neither. Read from the
+   engine's own slots, with no property lookup, so no JS runs and nothing the caller set on
+   the object is trusted. The address is live storage, valid until JS next runs. */
 uint64_t QJS_GetBytes(JSContext *ctx, JSValue v)
 {
     size_t offset = 0, len, buffer_len;
     uint8_t *data;
     if (JS_IsException(v))
         return UINT64_MAX;
+    if (!JS_IsArrayBuffer(v) && JS_GetTypedArrayType(v) < 0)
+        return UINT64_MAX - 1;
     if (JS_IsArrayBuffer(v)) {
         data = JS_GetArrayBuffer(ctx, &len, v);
     } else {
@@ -288,6 +290,24 @@ uint64_t QJS_GetBytes(JSContext *ctx, JSValue v)
     if (!data)
         return UINT64_MAX;
     return (uint64_t)(uintptr_t)(data + offset) << 32 | (uint32_t)len;
+}
+
+/* The `engine`, `ptr` and `length` of an object that stands for bytes elsewhere
+   (host/util.ts Lent), at an address good until the next call. A property that is no such
+   number reads as 0. */
+uint32_t *QJS_GetLent(JSContext *ctx, JSValue v)
+{
+    static uint32_t at[3];
+    static const char *const names[3] = {"engine", "ptr", "length"};
+    for (int i = 0; i < 3; i++) {
+        JSValue n = JS_GetPropertyStr(ctx, v, names[i]);
+        if (JS_IsException(n) || JS_ToUint32(ctx, &at[i], n) < 0) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            at[i] = 0;
+        }
+        JS_FreeValue(ctx, n);
+    }
+    return at;
 }
 
 /* ── functions and evaluation ────────────────────────────────────────────── */

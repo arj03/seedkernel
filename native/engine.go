@@ -51,7 +51,21 @@ type engineExport struct {
 	depth           int
 }
 
+// lent resolves a `Lent` window (host/util.ts): bytes in place in an instance's memory, which
+// any call that takes bytes takes instead, so that a guest's large payload reaches the
+// platform without a copy in the host's realm.
+func lent(engine, ptr, length uint32) ([]byte, error) {
+	if e := engines[int64(engine)]; e != nil {
+		if b, ok := e.mem.Read(ptr, length); ok {
+			return b, nil
+		}
+	}
+	return nil, errors.New("engine: neither bytes nor a window on an instance's memory")
+}
+
 func installEngineBridge(qc *qjs.Context, b qjs.Value) {
+	qc.Lent = lent
+	b.SetPropertyStr("engineLends", qc.NewBool(true))
 	b.SetPropertyStr("engineInstantiate", qc.Function(func(qc *qjs.Context, args []qjs.Value) (qjs.Value, error) {
 		bytes, err := args[0].Bytes()
 		if err != nil {
@@ -175,7 +189,7 @@ func newEngineInstance(qc *qjs.Context, bytes []byte, importObject qjs.Value, bo
 			e.close()
 		}
 	}()
-	code, err := e.rt.CompileModule(ctx, bytes)
+	code, err := qjs.CompileModule(ctx, e.rt, bytes)
 	if err != nil {
 		return nil, fmt.Errorf("engine: compile: %w", err)
 	}

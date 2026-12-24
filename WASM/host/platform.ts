@@ -10,7 +10,7 @@ import { parseDest } from "../services/peer-addr.js";
 import { bootShell, type BootResult, type BootShellOptions, type TransportOptions } from "./shell-core.js";
 import { engineSodium, type HostSodium, type SyncEngine } from "./sodium-engine.js";
 import type { RealmFactory } from "./realm-queue.js";
-import { engineRealms } from "./engine-realm.js";
+import { engineRealms, type EngineInstance } from "./engine-realm.js";
 import { type ChannelFactory, type LocalChannels, type RawLink } from "../services/socket-seam.js";
 import {
   SILENT_SOCKET_MS,
@@ -18,7 +18,7 @@ import {
 } from "../services/net-limits.js";
 import { FilesFs, type RawFiles } from "../services/fs-files.js";
 import { DEFAULT_GUEST_DEADLINE_MS, DEFAULT_SCRATCH_SIZE, WASM_PAGE_BYTES } from "./wasm-limits.js";
-import { dec, enc, errMessage, u8 } from "./util.js";
+import { dec, enc, errMessage, Lent, u8 } from "./util.js";
 import { moduleShims, scratchModule } from "./pure-module.js";
 import { readHostBlob } from "./host-blob.js";
 import { type EngineTable, type HostBridge, type PlatformNet, type PlatformUdp } from "./abi.js";
@@ -160,7 +160,7 @@ export function tcpChannels(net: PlatformNet, silentMs = SILENT_SOCKET_MS): TcpC
 function tableEngine(t: EngineTable): SyncEngine {
   return (wasm, imports) => {
     const id = t.engineInstantiate(wasm, imports);
-    return {
+    const inst: EngineInstance = {
       exported: (name) => {
         const fn = t.engineExport(id, name);
         // A fixed arity rather than a spread, which costs the interpreted host realm.
@@ -170,8 +170,10 @@ function tableEngine(t: EngineTable): SyncEngine {
       grow: (pages) => t.engineGrow(id, pages),
       global: (name) => t.engineGlobal(id, name),
       write: (ptr, bytes) => { t.engineWrite(id, ptr, bytes); },
+      lend: t.engineLends ? (ptr, len) => new Lent(id, ptr, len, inst) : undefined,
       dispose: () => { t.engineDispose(id); },
     };
+    return inst;
   };
 }
 

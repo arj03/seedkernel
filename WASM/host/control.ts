@@ -8,13 +8,13 @@
 //   answer    [status u8][len u32][bytes]   status 0: the app's answer; 1: an error, as text
 //
 // One request per connection.
-import { errMessage, enc, dec, readU32BE, u8, Fifo } from "./util.js";
+import { concatBytes, errMessage, enc, dec, readU32BE, u8, Fifo } from "./util.js";
 import { OpArgs } from "./op-frame.js";
 import type { LocalChannels, RawLink } from "../services/socket-seam.js";
 import type { AppHandle } from "./shell-core.js";
 
 /** The largest request: a whole-file op argument, held whole in memory (briefly twice, as
- *  its slices are joined). */
+ *  it is copied into the realm). */
 export const CONTROL_MAX_BYTES = 1 << 30;
 const STATUS_OK = 0, STATUS_ERROR = 1;
 
@@ -40,16 +40,21 @@ function reader(link: RawLink) {
   return {
     /** The next n bytes, or null if the link closed first. */
     async take(n: number): Promise<Uint8Array | null> {
+      const parts = await this.parts(n);
+      return parts && (parts.length === 1 ? parts[0] : concatBytes(parts));
+    },
+    /** The same, as the pieces they arrived in. */
+    async parts(n: number): Promise<Uint8Array[] | null> {
       while (have < n && !closed) {
         want = n;
         await new Promise<void>((r) => { wake = r; });
         wake = null;
       }
       if (have < n) return null;
-      const out = new Uint8Array(n);
+      const out: Uint8Array[] = [];
       for (let at = 0; at < n;) {
         const c = chunks.at(0), k = Math.min(c.length - taken, n - at);
-        out.set(c.subarray(taken, taken + k), at);
+        out.push(c.subarray(taken, taken + k));
         at += k;
         taken += k;
         if (taken === c.length) {
@@ -82,18 +87,20 @@ export async function serveControl(o: ControlOptions): Promise<string> {
     const head = await r.take(4);
     const len = head ? readU32BE(head, 0) : 0;
     if (len < 1 || len > CONTROL_MAX_BYTES) return link.close(false);
-    const body = await r.take(len);
-    if (!body || 1 + body[0] > body.length) return link.close(false);
-    const name = dec.decode(body.subarray(1, 1 + body[0]));
+    const nameLen = await r.take(1);
+    if (!nameLen || 1 + nameLen[0] > len) return link.close(false);
+    const appName = await r.take(nameLen[0]), arg = appName && await r.parts(len - 1 - nameLen[0]);
+    if (!arg) return link.close(false);
+    const name = dec.decode(appName!);
     let out: OpArgs;
     try {
       const app = o.app(name);
       if (!app) throw new Error(name ? `no app ${name} on this node` : "name the app: this node has none or several");
-      out = new OpArgs().u8(STATUS_OK).blob(await app.invoke(body.subarray(1 + body[0])));
+      out = new OpArgs().u8(STATUS_OK).blob(await app.invoke(arg));
     } catch (e) {
       out = new OpArgs().u8(STATUS_ERROR).text(errMessage(e));
     }
-    link.send(out.build());
+    for (const part of out.split()) link.send(part);
     link.close(true);
   }
 }

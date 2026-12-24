@@ -24,4 +24,4 @@ require golang.org/x/sys v0.46.0
 //
 // It also lowers a vector shift by a constant to one immediate shift, and a one-source
 // i8x16.shuffle to one PSHUFB, on amd64: seedstore's SIMD codec runs ~5% faster.
-replace github.com/tetratelabs/wazero => github.com/arj03/wazero v0.0.0-20261215200032-57bcd59342e0
+replace github.com/tetratelabs/wazero => github.com/arj03/wazero v0.0.0-20261224185955-defd354cec38

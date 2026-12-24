@@ -13,6 +13,7 @@ import type { Keypair } from "./subkeys.js";
 import type { ShellSodium } from "./shell-core.js";
 import type { Symmetric } from "./abi.js";
 import { createMlDsa65 } from "./pq.js";
+import { held } from "./util.js";
 import { WASM_PAGE_BYTES } from "./wasm-limits.js";
 
 /** An engine table that instantiates synchronously, as every loader's does. */
@@ -98,11 +99,13 @@ export function engineSodium(engine: SyncEngine, sodiumWasm: Uint8Array, mldsaWa
   return {
     aesGcmSeal: symmetric.aesGcmSeal,
     aesGcmOpen: symmetric.aesGcmOpen,
+    aesGcmSealInto: symmetric.aesGcmSealInto,
+    aesGcmOpenInto: symmetric.aesGcmOpenInto,
     ...createMlDsa65(engine(mldsaWasm, {}), random),
     // [out 32][message]
     sha256: symmetric.sha256 ?? ((message) => {
       const at = scratch(32 + message.length);
-      put(at + 32, message);
+      put(at + 32, held(message));
       fn.crypto_hash_sha256(at, at + 32, message.length, 0);
       return lib.read(at, 32);
     }),

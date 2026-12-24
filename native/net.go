@@ -85,9 +85,9 @@ func exposeNet(qc *qjs.Context, el *eventLoop) *netHost {
 	// No answer: the driver has already charged these bytes (sockChannel.send).
 	o.SetPropertyStr("send", qc.Function(func(qc *qjs.Context, args []qjs.Value) (qjs.Value, error) {
 		if ch := n.get(args[0].Int64()); ch != nil {
-			// A copy, not a View: the bytes outlive this turn in the send queue.
-			if b, err := args[1].Bytes(); err == nil {
-				ch.send(b)
+			// A copy: the bytes outlive this turn in the send queue.
+			if b, err := args[1].View(); err == nil {
+				ch.send(sendCopy(b))
 			}
 		}
 		return qjs.Value{}, nil

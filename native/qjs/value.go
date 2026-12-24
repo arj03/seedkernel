@@ -2,7 +2,6 @@ package qjs
 
 import (
 	"errors"
-	"fmt"
 	"math"
 	"strings"
 )
@@ -12,6 +11,9 @@ type Context struct {
 	rt     *Runtime
 	handle uint64 // JSContext*
 	global Value
+
+	// Lent resolves an object that stands for bytes held elsewhere (View). Optional.
+	Lent func(engine, ptr, length uint32) ([]byte, error)
 }
 
 // Value wraps a NaN-boxed JSValue (uint64) plus its context. It is passed by value, so
@@ -110,7 +112,7 @@ func (c *Context) NewString(s string) Value {
 func (c *Context) NewArrayBuffer(b []byte) Value {
 	v := c.callV("QJS_NewArrayBuffer", c.handle, uint64(len(b)))
 	if len(b) > 0 {
-		if addr, _, ok := v.window(); ok {
+		if addr, _, err := v.window(); err == nil {
 			c.rt.mem.Write(addr, b)
 		}
 	}
@@ -182,16 +184,20 @@ func (v Value) IsObject() bool    { return v.boolCall("QJS_IsObject", v.raw) }
 
 // ── bytes ─────────────────────────────────────────────────────────────────────
 
-// window resolves an ArrayBuffer or a TypedArray to the storage it covers (QJS_GetBytes).
-// ok=false leaves the engine's TypeError pending. The window is live memory, valid only
-// until JS next runs.
-func (v Value) window() (addr, size uint32, ok bool) {
-	packed := v.c.rt.call("QJS_GetBytes", v.c.handle, v.raw)
-	if packed == math.MaxUint64 {
-		return 0, 0, false
+// window resolves an ArrayBuffer or a TypedArray to the storage it covers (QJS_GetBytes),
+// which is live memory, valid only until JS next runs.
+func (v Value) window() (addr, size uint32, err error) {
+	switch packed := v.c.rt.call("QJS_GetBytes", v.c.handle, v.raw); packed {
+	case math.MaxUint64:
+		return 0, 0, v.c.exception()
+	case math.MaxUint64 - 1:
+		return 0, 0, errNotBytes
+	default:
+		return uint32(packed >> 32), uint32(packed), nil
 	}
-	return uint32(packed >> 32), uint32(packed), true
 }
+
+var errNotBytes = errors.New("qjs: expected an ArrayBuffer or a TypedArray")
 
 // Bytes copies out the bytes of an ArrayBuffer or TypedArray. The shape comes from the
 // engine's internal slots, so no JS runs; anything else is refused and the error cleared.
@@ -208,11 +214,20 @@ func (v Value) Bytes() ([]byte, error) {
 // View borrows the bytes of an ArrayBuffer or TypedArray without copying. It is valid
 // only until this runtime next runs, since any engine call may grow its memory: read
 // every other argument first, take the view last, and hand it to something outside this
-// runtime before returning. Anything that must outlive that takes Bytes().
+// runtime before returning. Anything that must outlive that takes Bytes(). An object that
+// holds no bytes is resolved by Context.Lent, where that is set.
 func (v Value) View() ([]byte, error) {
-	addr, size, ok := v.window()
-	if !ok {
-		return nil, fmt.Errorf("qjs: expected an ArrayBuffer or a TypedArray: %w", v.c.exception())
+	addr, size, err := v.window()
+	if err == errNotBytes && v.c.Lent != nil && v.IsObject() {
+		at := uint32(v.c.rt.call("QJS_GetLent", v.c.handle, v.raw))
+		var w [3]uint32
+		for i := range w {
+			w[i], _ = v.c.rt.mem.ReadUint32Le(at + uint32(i)*4)
+		}
+		return v.c.Lent(w[0], w[1], w[2])
+	}
+	if err != nil {
+		return nil, err
 	}
 	if size == 0 {
 		return []byte{}, nil

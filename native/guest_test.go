@@ -3,6 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"os"
 	"os/exec"
@@ -1061,5 +1065,96 @@ func TestGuestRealmAnswersAtOnceWhenTheHostAlreadyHasIt(t *testing.T) {
 	}
 	if got, err := realmCall("wide", nil); err != nil || !bytes.Equal(got, []byte{0, 1}) {
 		t.Fatalf("an answer past the byte allowance gave [thrown rejected] = %v, err = %v; want [0 1]", got, err)
+	}
+}
+
+// A large crypto payload is worked on in the realm's own memory (host/util.ts `Lent`), on a
+// path small ones never take: it answers as the platform's primitives do, a wrong tag and a
+// call that is not framed right included.
+func TestGuestCryptoInPlace(t *testing.T) {
+	guestSeamRealm(t)
+	if _, err := qc.Eval("build.js", `
+		__buildGuestSeam([], null);
+		globalThis.__inPlace = 0;
+		globalThis.__guestSeam = ((seam) => Object.assign((name, payload, budget, into) => {
+		  if (into) __inPlace++;
+		  return seam(name, payload, budget, into);
+		}, seam))(__guestSeam);
+	`); err != nil {
+		t.Fatal("build seam:", err)
+	}
+	newTestRealm(t, "{}", `
+		function onHost(b) {
+		  const name = String.fromCharCode(...b.subarray(1, 1 + b[0]));
+		  return host.call("crypto/" + name, b.subarray(1 + b[0]));
+		}
+	`)
+	defer func() { _, _ = qc.Eval("dispose.js", `__realm.dispose()`) }()
+
+	pattern := func(n int, by byte) []byte {
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = byte(i>>8) ^ byte(i)*by
+		}
+		return b
+	}
+	nonce, key, ad, msg := pattern(12, 3), pattern(32, 5), pattern(37, 7), pattern(1<<20, 11)
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// [npub 12][key 32][adLen u32][ad][body]
+	frame := func(adLen int, ad, body []byte) []byte {
+		f := binary.BigEndian.AppendUint32(append(append([]byte(nil), nonce...), key...), uint32(adLen))
+		return append(append(f, ad...), body...)
+	}
+	flipped := func(b []byte, at int) []byte {
+		b = append([]byte(nil), b...)
+		b[at] ^= 1
+		return b
+	}
+	sum, sealed := sha256.Sum256(msg), gcm.Seal(nil, nonce, msg, ad)
+	opened, refused := append([]byte{1}, msg...), []byte{0}
+	const seal, open = "aes256gcm/seal", "aes256gcm/open"
+	longAd := pattern(20<<10, 13)
+	cases := []struct {
+		what, name string
+		arg, want  []byte
+	}{
+		{"a hash", "sha256", msg, sum[:]},
+		{"a seal", seal, frame(len(ad), ad, msg), sealed},
+		{"an open", open, frame(len(ad), ad, sealed), opened},
+		{"a wrong tag", open, frame(len(ad), ad, flipped(sealed, len(sealed)-1)), refused},
+		{"a changed byte", open, frame(len(ad), ad, flipped(sealed, 0)), refused},
+		{"other associated data", open, frame(len(ad), flipped(ad, 0), sealed), refused},
+		{"less than a tag", open, frame(len(longAd), longAd, sealed[:15]), refused},
+		{"an open after those", open, frame(len(ad), ad, sealed), opened},
+		{"associated data alone", seal, frame(len(longAd), longAd, nil), gcm.Seal(nil, nonce, nil, longAd)},
+	}
+	for _, c := range cases {
+		if got, err := realmCall(c.name, c.arg); err != nil || !bytes.Equal(got, c.want) {
+			t.Errorf("%s: %d bytes, %v, want %d as the platform answers", c.what, len(got), err, len(c.want))
+		}
+	}
+	if got := evalString(t, "String(__inPlace)"); got != strconv.Itoa(len(cases)) {
+		t.Fatalf("%s of %d calls ran in place", got, len(cases))
+	}
+	// Associated data that runs past the call is refused, and the realm goes on.
+	if out, err := realmCall(open, frame(len(msg)+1, nil, msg)); err == nil {
+		t.Fatalf("a mis-framed call answered %d bytes", len(out))
+	}
+	// Either side of the size a payload is lent from (engine-realm.ts HAND_OVER_BYTES).
+	for _, n := range []int{16<<10 - 1, 16 << 10} {
+		body := msg[:n-48-len(ad)]
+		if got, err := realmCall(seal, frame(len(ad), ad, body)); err != nil || !bytes.Equal(got, gcm.Seal(nil, nonce, body, ad)) {
+			t.Errorf("a %d-byte call: %d bytes, %v", n, len(got), err)
+		}
+	}
+	if got := evalString(t, "String(__inPlace)"); got != strconv.Itoa(len(cases)+2) {
+		t.Fatalf("in place count %s after a mis-framed call and one either side of the limit, want %d", got, len(cases)+2)
 	}
 }
