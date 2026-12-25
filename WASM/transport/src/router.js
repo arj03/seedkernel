@@ -128,11 +128,11 @@ class Router {
     }
   }
 
-  /** When part of a longer message last came in from the peer, on any of its links: an
+  /** The latest `heardAt` or `arrivedAt` (ake.js) of the peer's links, all of them: an
    *  answer may come back on another than its request went out on (`sendOn`). */
-  arrivedAt(peerId) {
+  latest(peerId, when) {
     const pool = this.pools.get(peerId);
-    return pool ? Math.max(...[...pool.links, ...pool.held].map((l) => l.arrivedAt)) : -Infinity;
+    return pool ? Math.max(...[...pool.links, ...pool.held].map((l) => l[when])) : -Infinity;
   }
 
   /** Take a link out of its peer's pool; removing the last one marks the peer down. */
@@ -356,13 +356,21 @@ class ReqRes {
 
   /** One wake (core.js `onWake`): fail timed-out requests, and answer when the next is due.
    *  A longer message coming in puts a deadline off, as it may be the answer, or ahead of
-   *  it on the wire. */
+   *  it on the wire. What is held back behind a request the peer met with silence fails with
+   *  it, rather than wait out that silence again, so its caller has time to try another. */
   onWake(t) {
     let next = Infinity;
     for (const [corr, p] of this.pending) {
-      if (t >= p.due) p.due = Math.min(p.end, router.arrivedAt(p.to) + requestTimeoutMs);
-      if (t >= p.due) this.finish(corr, null);
-      else next = Math.min(next, p.due);
+      if (t >= p.due) p.due = Math.min(p.end, router.latest(p.to, "arrivedAt") + requestTimeoutMs);
+      if (t < p.due) {
+        next = Math.min(next, p.due);
+        continue;
+      }
+      const q = this.relayed.get(p.to);
+      if (q && t < p.end && t >= router.latest(p.to, "heardAt") + requestTimeoutMs) {
+        while (q.waiting.size > 0) this.finish(q.waiting.shift(), null);
+      }
+      this.finish(corr, null);
     }
     return next;
   }

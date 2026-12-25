@@ -557,6 +557,28 @@ await test("a request held back from the relay starts its clock when it goes out
   assert((await Promise.all(answers)).join() === "0,1,2,3,4,5", `each gets its answer, got ${await Promise.all(answers)}`);
 });
 
+await test("requests held back behind an unanswered one fail with it, unless the peer was heard", async (keep) => {
+  // B never answers the first request, which fills the relay's window until A's 700 ms are up.
+  const relay = new FakeRelay("relay:1");
+  const A = keep(await relayNode(relay, { transportConfig: { requestTimeoutMs: 700 } }));
+  const B = keep(await relayNode(relay, {
+    onHostAnswer: (name, answer, payload) => (name === "link/deliver" && payload.length > 1_000_000 ? new Promise(() => {}) : answer),
+  }));
+  await relayed(A, B);
+  const send = () => {
+    const t0 = Date.now();
+    return Promise.all([1_900_000, 300_000, 300_000].map((n) => A.requestAsHost(B.peerId, PROTO, new Uint8Array(n))
+      .then(() => "answered", () => (Date.now() - t0 < 1200 ? "failed" : "failed late"))));
+  };
+  const talking = send();
+  await settle(350);
+  await B.requestAsHost(A.peerId, PROTO, Uint8Array.of(1));
+  assert((await talking).join() === "failed,answered,answered", `a peer that was heard gets the rest, got ${await talking}`);
+  relay.paused = true;
+  const silent = await send();
+  assert(silent.join() === "failed,failed,failed", `a silent one costs a single timeout, got ${silent}`);
+});
+
 await test("requests sent to a peer before its relayed link is up are all answered", async (keep) => {
   const relay = new FakeRelay("relay:1");
   const A = keep(await relayNode(relay));
