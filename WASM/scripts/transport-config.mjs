@@ -28,7 +28,8 @@ export const TRANSPORT_APP_CONFIG = Object.freeze({
   peers: Object.freeze([]),
   // The dialing side's whole handshake deadline.
   handshakeTimeoutMs: 10_000,
-  // The shorter clock an accept runs until a msg1 opens under the contact secret.
+  // The shorter clock an accept runs until a msg1 opens under the contact secret, unless it
+  // came through a relay (ake.js `boot`).
   unverifiedTimeoutMs: 2_000,
   // Frames per direction between key ratchets.
   rekeyAfterFrames: 1 << 24,

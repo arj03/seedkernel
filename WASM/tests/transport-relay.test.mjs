@@ -262,6 +262,20 @@ await test("a peer taught without a secret is dialed with none, not this node's 
   assert(await reaches(A, B), "and the peer's own secret opens it");
 });
 
+await test("a relayed accept waits for a caller slow to reach the relay, past a stranger's bound", async (keep) => {
+  const relay = new FakeRelay("relay:1");
+  const A = keep(await relayNode(relay));
+  const B = keep(await relayNode(relay, { transportConfig: { unverifiedTimeoutMs: 200 } }));
+  for (const n of [A, B]) await joinRelay(n);
+  await addr(A, B.peerId, "relay+" + RELAY);
+  relay.paused = true; // A's first message is still on its way when B's end is up
+  const answer = reaches(A, B);
+  await until(() => relay.pausedBytes > 0, 3000, "the call to reach the relay");
+  await settle(500);
+  relay.resume();
+  assert(await answer, "the call goes through once its first message arrives");
+});
+
 await test("the callee's contact secret still gates a relayed dial", async (keep) => {
   const relay = new FakeRelay("relay:1");
   const A = keep(await relayNode(relay, { transportConfig: { handshakeTimeoutMs: 300 } }));
