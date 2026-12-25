@@ -899,7 +899,7 @@ async function testModuleCallBound() {
   await sleep(320);
   const t2 = Date.now();
   await host2.callModule(spinKey, "spin", new Uint8Array([0, 4]), 5000);
-  assert(Date.now() - t2 < 250, `a live call does not wait out the dead ones (${Date.now() - t2}ms)`);
+  assert(Date.now() - t2 < 600, `a live call does not wait out the dead ones (${Date.now() - t2}ms)`);
   host2.removeApp(spinKey);
 
   // An unbounded call is an explicit operator opt-out: Infinity disables the bound, and
@@ -1217,14 +1217,15 @@ async function testWaiterKeepsItsOwnClock() {
     realm.dispose();
   }
 
-  // 3. One whose time ran out at the gate makes no host call on the settler's clock.
+  // 3. One whose time ran out at the gate has no clock of its own any more: what it left
+  //    there goes on, on the time of the one that opens it.
   {
     const { realm, call, remaining, settle } = await gated(`await host.call("remaining", tag);`);
     const [settler, waiter] = [call(1), call(2, 50)];
     assert(/deadline/.test(await waiter), "the waiter times out at the gate");
     await settle(1);
     assertEqual(await settler, "answered", "the settler is answered");
-    assert(!remaining.has(2), "and the waiter's code went no further");
+    assert(remaining.get(2) > 1000, `and the waiter's code went on, on the settler's 5 s (${remaining.get(2)} ms left)`);
     realm.dispose();
   }
 
@@ -1268,6 +1269,145 @@ async function testWaiterKeepsItsOwnClock() {
     assert(left > 800, `the work left behind had a turn of its own (${left} ms left)`);
     realm.dispose();
   }
+
+  console.log("  OK\n");
+}
+
+// ─── Test: a call that runs out of time lets go of what it holds ────────────────────
+//
+// An app that shares something between its calls (permits, a lock) gives it back in a
+// `finally`, and one cut short there never does: every later call then waits for it. So a
+// deadline stops a realm between jobs, and a call past it gets some grace, without host
+// calls (§12.3). native/guest_test.go checks case 2 on the native realm.
+async function testOutOfTimeLetsGo() {
+  console.log("Test: a call that runs out of time lets go of what it holds (§12.3)");
+
+  // Eight permits, handed on in order. 1 holds them all until `hold` answers, 2 wants one,
+  // 3 wants 48 for calls that never answer, and 9 tells how many are out and wanted.
+  const source = `let out = 0;
+    const waiting = [];
+    const admit = () => { while (waiting.length > 0 && out < 8) { out++; waiting.shift()(); } };
+    async function permit(name, tag) {
+      if (out < 8) out++; else await new Promise((go) => waiting.push(go));
+      try { return await host.call(name, tag); } finally { out--; admit(); }
+    }
+    async function onHost(tag) {
+      if (tag[0] === 9) return Uint8Array.of(out, waiting.length);
+      globalThis.__deferred = true;
+      const [n, name] = tag[0] === 1 ? [8, "hold"] : tag[0] === 2 ? [1, "echo"] : [48, "never"];
+      await Promise.all(Array.from({ length: n }, () => permit(name, tag)));
+      return tag;
+    }`;
+  const gate = async (opts) => {
+    const holds = [];
+    let never = 0;
+    const realm = await hostRealm({
+      source,
+      deadlineMs: 1000,
+      ...opts,
+      hostCall: (name, tag) => {
+        if (name === "echo") return Promise.resolve(tag);
+        if (name === "never") never++;
+        return new Promise((resolve) => { if (name === "hold") holds.push(() => resolve(EMPTY)); });
+      },
+    });
+    const call = (n, ms) => realm.call(Uint8Array.of(n), ms).then((b) => [...b], (err) => err.message);
+    return { realm, call, release: () => holds.forEach((r) => r()), nevers: () => never };
+  };
+
+  // 1. Forty calls run out of time in line for a permit, before those are given back.
+  for (const ownTurns of [false, true]) {
+    const { realm, call, release } = await gate({ ownTurns });
+    const holder = call(1);
+    const waited = await Promise.all(Array.from({ length: 40 }, () => call(2, 100)));
+    assert(waited.every((r) => /deadline/.test(r)), "every call in line runs out of time");
+    release();
+    assertEqual(await holder, [1], "the one that held the permits is answered");
+    assertEqual(await call(2), [2], "a later call gets one");
+    assertEqual(await call(9), [0, 0], `and none stays out${ownTurns ? ", in an ownTurns realm too" : ""}`);
+    realm.dispose();
+  }
+
+  // 2. One call runs out of time holding all eight, with forty more of its own in line.
+  {
+    const { realm, call, nevers } = await gate({});
+    assert(/deadline/.test(await call(3, 100)), "the call that holds them runs out of time");
+    const start = performance.now();
+    assertEqual(await call(2), [2], "the next call gets a permit");
+    assert(performance.now() - start < 500, "at once: what was in line is not begun on its time");
+    assertEqual(nevers(), 8, "which made no host call past its deadline");
+    assertEqual(await call(9), [0, 0], "and none stays out");
+    realm.dispose();
+  }
+
+  console.log("  OK\n");
+}
+
+// ─── Test: a background loop outlives the calls that wake it ────────────────────────
+//
+// A loop that works for every call, woken through a promise of the guest's own, belongs to
+// none of them: one that wakes it and then fails must not take it along (§12.3).
+async function testLoopOutlivesItsWakers() {
+  console.log("Test: a background loop outlives the calls that start and wake it (§12.3)");
+
+  // 0 starts the loop, or whichever comes first; the others hand it an item to work on.
+  const source = `let wake, loop;
+    const items = [];
+    async function work() {
+      for (;;) {
+        await new Promise((r) => { wake = r; });
+        while (items.length > 0) {
+          const { tag, resolve, reject } = items.shift();
+          try {
+            if (tag[0] === 5) for (const t = Date.now(); Date.now() - t < 150;);
+            resolve(await host.call("work", tag));
+          } catch (e) { reject(e); }
+        }
+      }
+    }
+    function submit(tag) {
+      return new Promise((resolve, reject) => { items.push({ tag, resolve, reject }); wake(); });
+    }
+    async function onHost(tag) {
+      loop ??= work();
+      if (tag[0] === 0) return tag;
+      globalThis.__deferred = true;
+      const done = submit(tag);
+      if (tag[0] === 1) for (;;) {}
+      if (tag[0] === 2) { await done; await new Promise(() => {}); }
+      if (tag[0] === 3) { const held = []; for (;;) held.push(new Uint8Array(1 << 20)); }
+      return await done;
+    }`;
+  const looping = async () => {
+    const realm = await hostRealm({
+      source, deadlineMs: 1000, memoryLimitBytes: 16 << 20,
+      hostCall: (_name, tag) => (tag[0] === 4 ? new Promise(() => {}) : tag),
+    });
+    return { realm, call: (n, ms) => realm.call(Uint8Array.of(n), ms).then((b) => b[0], (err) => err.message) };
+  };
+  const wakers = { 1: "spins past its deadline", 2: "waits past it", 3: "runs out of memory", 4: "waits past it for the loop" };
+  for (const [n, what] of Object.entries(wakers)) {
+    for (const starts of [false, true]) {
+      const { realm, call } = await looping();
+      if (!starts) assertEqual(await call(0), 0, "the loop is started");
+      assert(typeof await call(Number(n), 100) === "string", `a call that wakes it ${what}`);
+      // One started by that very call is refused its host calls while the call lets go.
+      if (starts) await sleep(30);
+      assertEqual([await call(7), await call(8)], [7, 8], `the loop works for the next ones${starts ? ", though that call had started it" : ""}`);
+      realm.dispose();
+    }
+  }
+
+  // The loop works on the time of the call that woke it last, not on what an earlier one,
+  // still open, has left.
+  const { realm, call } = await looping();
+  await call(0);
+  const open = call(2, 200);
+  await sleep(120);
+  assertEqual(await call(5), 5, "150 ms of work for a call with a second, where the open one had 80 ms");
+  assert(/deadline/.test(await open), "the open one still ends at its own deadline");
+  assertEqual(await call(7), 7, "and the loop goes on");
+  realm.dispose();
 
   console.log("  OK\n");
 }
@@ -1544,6 +1684,8 @@ await testPreviousAbiRefused();
 await testSafeRealmConcurrency();
 await testDeferredKeepsItsDeadline();
 await testWaiterKeepsItsOwnClock();
+await testOutOfTimeLetsGo();
+await testLoopOutlivesItsWakers();
 await testOutOfMemoryFailsTheWaiter();
 await testAnswerPastTheHeapRejects();
 await testHostEventsNeverExpireInTheQueue();

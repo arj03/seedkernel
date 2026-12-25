@@ -368,6 +368,32 @@ await test("a message still coming in keeps its link, though it takes longer tha
   await until(() => st.a.closed, 2000, "A to drop the link once nothing more comes");
 });
 
+await test("a link receiving a longer message is not the quietest one to evict", async (keep) => {
+  // B has room for two links: A's, and C's, which carried a request since A's did.
+  const st = keep(await upPair({ stream: true }, {}, { transportHalfOpen: { authed: 2 } }));
+  const join = async () => {
+    const factory = new InjectedChannels();
+    const n = keep(await makeTransportHost({ channels: factory, contactSecret: CONTACT }));
+    await openPair(Object.assign(n, { factory }), st.B, wirePair(), CONTACT);
+    await until(() => linkedTo(st.B, n.peerId), 4000, "another link to B");
+    return n;
+  };
+  const C = await join();
+  await C.request(st.B.peerId, PROTO, Uint8Array.of(1));
+  st.chans[0].hold();
+  const slow = st.A.request(st.B.peerId, PROTO, new Uint8Array(40_000).fill(1)).then((r) => r.length, () => "failed");
+  await until(() => st.chans[0].held.reduce((n, b) => n + b.length, 0) > 40_000, 1000, "the request held on the wire");
+  const bytes = Buffer.concat(st.chans[0].held.splice(0));
+  st.chans[1].msg(bytes.subarray(0, 20_000));
+  await settle(20);
+  await join();
+  await until(async () => !(await linkedTo(st.B, C.peerId)), 2000, "C's link, the quietest, to make room");
+  st.chans[0].holding = false;
+  st.chans[1].msg(bytes.subarray(20_000));
+  const got = await slow;
+  assert(got === 40_000, `A's request, half in when the third link came, is answered, got ${got}`);
+});
+
 await test("an answer still coming in keeps its request, and one that stops does not", async (keep) => {
   // B's answer reaches A in slices, 60 ms apart: longer in all than A's 200 ms timeout.
   const st = keep(await upPair({ stream: true }, { transportConfig: { requestTimeoutMs: 200 } }));

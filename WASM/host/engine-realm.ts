@@ -58,28 +58,33 @@ export type Engine = (wasm: Uint8Array, imports: EngineImports) => EngineInstanc
 
 /** How a `realm.hostCall` answer is packed: `(len << 2) | kind` (realm.c). */
 const PARKED = 0, ANSWERED = 1, REFUSED = 3;
-/** An R_* entry's result (realm.c): its deadline fired, or else these bits, the guest
- *  deferred its answer and jobs of another turn wait. Any lower is another failure. */
-const INTERRUPTED = -1, FAILED = -2, DEFERRED = 1, OTHERS = 2;
+/** An R_* entry's result (realm.c): it ran past its deadline, or else these bits, the guest
+ *  deferred its answer and jobs wait that are not for it. Any lower is another failure. */
+const OUT_OF_TIME = -1, FAILED = -2, DEFERRED = 1, OTHERS = 2;
 /** From this size, bytes for the guest are written into the buffer it receives them in
  *  (realm.c `R_Arg`): one more call into the realm, one copy fewer. */
 const HAND_OVER_BYTES = 16 * 1024;
+/** What an invocation gets once its time is up, to let go of what it holds: execution time,
+ *  and no host call. */
+const GRACE_MS = 20;
 
-/** One invocation's execution record. Its code runs on it wherever it resumes, since a
- *  deferred invocation outlives its entry (§12.3): a host call keeps the record it was made
- *  under, and what waits on a promise of the guest's own is found by its id (`run`). */
+/** One invocation's execution record. Until it is over its code runs on it wherever it
+ *  resumes, since a deferred invocation outlives its entry (§12.3): a host call keeps the
+ *  record it was made under, and what waits on a promise of the guest's own is found by its
+ *  id (`run`). */
 interface InvocationBudget extends Spend {
   /** Its key in `invocations`; 0 for an entry nobody awaits. */
   id: number;
   budgetMs: number;
   wallDeadline: number;
+  /** What is left of its `GRACE_MS`. */
+  graceMs: number;
   /** The clock of the self-initiated work it belongs to, if any. */
   causalClock?: CausalClock;
   /** Who awaits this invocation's answer; nobody any more once the caller's time is up. */
   answer?: Answer;
-  /** The guest answered it itself, rather than its deadline or a failure settling it, or
-   *  it is a new turn after such an answer. */
-  answered: boolean;
+  /** The guest answered it, or it failed or ran out of time; or nobody made it. */
+  over: boolean;
 }
 
 /** A realm factory over `engine`, running each realm on `qjs` (qjs.wasm). */
@@ -90,25 +95,22 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
     const hostCalls = createDeadlineQueue(), entries = createDeadlineQueue();
     let alive = true;
 
-    // Invocations the guest has yet to answer (§12.3), by id. Removed once it does or their
-    // time is up, so a late report finds nothing.
+    // Invocations that are not over (§12.3), by id, oldest first. A late report finds nothing.
     const invocations = new Map<number, InvocationBudget>();
     let invocationSeq = 0;
-    /** End an invocation the guest has not answered, answering whether anyone awaited it. */
-    const fail = (invocation: InvocationBudget, err: Error): boolean => {
-      const { answer } = invocation;
-      if (!invocations.delete(invocation.id) || !answer) return false;
-      answer.reject(err);
-      return true;
-    };
-    // An invocation ends one of two ways: the guest answers it (here, its only path), or
-    // its time is up or the realm fails (`fail`). Only the first marks it answered.
-    const guestAnswer = (id: number): Answer | undefined => {
+    /** End invocation `id`, answering who awaits it, if anyone still does. */
+    const end = (id: number): Answer | undefined => {
       const invocation = invocations.get(id);
       if (!invocation) return undefined;
       invocations.delete(id);
-      invocation.answered = true;
+      invocation.over = true;
       return invocation.answer;
+    };
+    /** End an invocation the guest has not answered, answering whether anyone awaited it. */
+    const fail = (invocation: InvocationBudget, err: Error): boolean => {
+      const answer = end(invocation.id);
+      answer?.reject(err);
+      return answer !== undefined;
     };
 
     const failAll = (err: Error): void => {
@@ -117,15 +119,32 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
 
     // The invocation whose code holds the thread, or last did.
     let active: InvocationBudget;
-    // `deadlineMs` is what is left, Infinity for no end, or 0 for code whose time is up.
-    const create = (deadlineMs = configuredMs, causalClock?: CausalClock, answered = false): InvocationBudget => ({
+    // `deadlineMs` is what is left, Infinity for no end.
+    const create = (deadlineMs = configuredMs, causalClock?: CausalClock, over = true): InvocationBudget => ({
       id: 0,
       budgetMs: Math.min(configuredMs, deadlineMs),
       wallDeadline: deadlineMs === Infinity ? Infinity : monotonicMs() + deadlineMs,
       consumedMs: 0,
+      graceMs: GRACE_MS,
       causalClock,
-      answered,
+      over,
     });
+    /** Within a millisecond is none, as a host call's deadline fires (`createDeadlineQueue`):
+     *  what one that ran out of time resumes has none. */
+    const timeLeft = (budget: InvocationBudget, now = monotonicMs()): number => {
+      const left = Math.min(budget.budgetMs - budget.consumedMs, budget.wallDeadline - now);
+      return left < 1 ? 0 : left;
+    };
+    /** The clock for work whose own invocation is over (§12.3): `budget`, of the entry that
+     *  came to it, or once that has run out the oldest open invocation's with time left, as
+     *  what that one waits for may be behind it. With none, the work waits for an entry. */
+    const clockFor = (budget: InvocationBudget): InvocationBudget | undefined => {
+      if (timeLeft(budget) > 0) return budget;
+      for (const open of invocations.values()) {
+        if (timeLeft(open) > 0) return open;
+      }
+      return undefined;
+    };
 
     // ── the instance ─────────────────────────────────────────────────────────
     let inst!: EngineInstance;
@@ -180,19 +199,21 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
     const enter = (budget: InvocationBudget, entry: (deadlineNs: number) => number): number => {
       active = budget;
       const start = monotonicMs();
-      const left = Math.min(budget.budgetMs - budget.consumedMs, budget.wallDeadline - start);
+      const left = timeLeft(budget, start);
       entered++;
       try {
-        return entry(left === Infinity ? 0 : Math.max(1, Math.floor(left * 1e6)));
+        // Not 0, which is no deadline; negative is grace (shim.c).
+        return entry(left === Infinity ? 0 : Math.floor((left || -budget.graceMs) * 1e6) || -1);
       } finally {
         entered--;
         const elapsed = monotonicMs() - start;
         budget.consumedMs += elapsed;
+        if (left === 0) budget.graceMs = Math.max(0, budget.graceMs - elapsed);
         budget.causalClock?.charge(elapsed);
       }
     };
     /** Why the entry that answered `r`, a negative, failed. */
-    const failure = (budget: InvocationBudget, r: number): Error => new Error(r === INTERRUPTED
+    const failure = (budget: InvocationBudget, r: number): Error => new Error(r === OUT_OF_TIME
       ? `guest realm: invocation deadline of ${budget.budgetMs}ms exceeded`
       : dec.decode(inst.read(bufPtr, -2 - r)));
 
@@ -209,52 +230,55 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
       } catch (thrown) {
         err = thrown instanceof Error ? thrown : new Error(String(thrown));
       }
-      // An interrupt ends the one invocation whose time ran out: another that awaits its
+      // The deadline ends the one invocation whose time ran out: another that awaits its
       // work has a deadline too. Out of memory strikes whoever allocates next, so when that
       // one is answered already (a prefetch), it fails the ones still open.
-      if (!fail(budget, err) && r !== INTERRUPTED) failAll(err);
+      if (!fail(budget, err) && r !== OUT_OF_TIME) failAll(err);
       return r;
     };
 
-    /** Enter under `budget`, then under each other turn whose jobs that left waiting: a
-     *  promise one invocation settles resumes whoever awaits it, and that code runs on its own
-     *  clock (§12.3). Answers the first entry's result. */
+    /** Enter under `budget`, then for whatever jobs that left waiting: a promise one
+     *  invocation settles resumes whoever awaits it, on that one's own clock (§12.3), or on
+     *  `clockFor`'s once it is over. What ran out of time (realm.c `CUT_OFF`) unwinds in
+     *  `budget`'s grace first. Answers the first entry's result. */
     const run = (budget: InvocationBudget, entry: (deadlineNs: number) => number): number => {
       const first = attempt(budget, entry);
-      // What ended invocations left behind in an `ownTurns` realm, on one new turn, so no
-      // two of them can renew each other's.
+      // In an `ownTurns` realm, what invocations leave behind has one new turn between them,
+      // so no two can renew each other's.
       let turn: InvocationBudget | undefined;
       let r = first;
       while (alive && (r < 0 || (r & OTHERS) !== 0)) {
         const id = R_Next();
         if (id < 0) break;
-        // One not found ran out of time unanswered. Its code gets a last few steps, to let go
-        // of what it holds, and no host call. In an `ownTurns` realm it goes on as an answered
-        // one's does: every caller shares that work, a dial, say.
-        const next = invocations.get(id)
-          ?? (opts.ownTurns ? turn ??= create(configuredMs, active.causalClock, true) : create(0));
-        r = attempt(next, R_Resume);
-        // That turn is over, and the rest of its jobs are the next entry's.
-        if (r < 0 && next === turn) break;
+        let open = invocations.get(id);
+        // Its timer cannot fire in here, and two with nothing left could go on for good.
+        if (open && timeLeft(open) === 0 && open.graceMs === 0) {
+          fail(open, failure(open, OUT_OF_TIME));
+          open = undefined;
+        }
+        const next = open ?? (opts.ownTurns ? clockFor(turn ??= create(configuredMs, active.causalClock))
+          : id !== 0 && budget.graceMs > 0 ? budget : clockFor(budget));
+        if (!next) break;
+        r = attempt(next, (deadlineNs) => R_Resume(deadlineNs, open ? 0 : 1));
       }
       return first;
     };
 
     // Settle a parked host.call and run its continuation on the invocation that made the
-    // call. In an ownTurns realm, work the guest carries on after answering that invocation
-    // (a delivered request's reply, a chain of module calls) is a new turn (§12.3): on the
-    // answered invocation's spent clock it would be cut off before it ran. Until the guest
-    // answers, the invocation's own deadline bounds it.
+    // call, whose own deadline bounds it until that is over. In an ownTurns realm, work the
+    // guest carries on after that (a delivered request's reply, a chain of module calls) is a
+    // new turn (§12.3).
     const settle = (callId: number, bytes: Uint8Array | null, error: unknown, made: InvocationBudget): void => {
       if (!alive) return;
-      const under = opts.ownTurns && made.answered ? create(configuredMs, made.causalClock, true) : made;
+      const { over } = made;
+      const under = opts.ownTurns && over ? create(configuredMs, made.causalClock) : made;
       run(under, (deadlineNs) => {
         let len = 0;
         // An answer the heap has no room for fails the call: left parked, it would hold
         // what waits on it, and the memory that keeps, for good.
         try { if (bytes) len = stage(bytes, true); } catch (err) { bytes = null; error = err; }
         if (!bytes) len = stage(enc.encode(errMessage(error)));
-        return R_Settle(callId, bytes ? 1 : 0, len, deadlineNs);
+        return R_Settle(callId, bytes ? 1 : 0, len, deadlineNs, over ? 1 : 0);
       });
     };
 
@@ -302,10 +326,10 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
         // The preamble's two reports. The id is taken first: a guest can call these
         // globals itself, and a made-up id must not buy a host copy.
         callDone: (id, ptr, len) => {
-          guestAnswer(id)?.resolve(inst.read(ptr, len));
+          end(id)?.resolve(inst.read(ptr, len));
         },
         callFail: (id, ptr, len) => {
-          guestAnswer(id)?.reject(new Error(dec.decode(inst.read(ptr, len))));
+          end(id)?.reject(new Error(dec.decode(inst.read(ptr, len))));
         },
       },
     };
@@ -322,9 +346,9 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
     // An export that throws trapped, and a trapped engine is unusable: the realm goes with it.
     const guarded = (name: string): EngineExport => {
       const fn = inst.exported(name);
-      return (a, b, c, d) => {
+      return (a, b, c, d, e) => {
         try {
-          return fn(a, b, c, d);
+          return fn(a, b, c, d, e);
         } catch (err) {
           discard(`guest realm failed: ${errMessage(err)}`);
           throw err;
@@ -361,9 +385,9 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
      *  queue needs the `Invocation` when the synchronous part ends, before the answer exists. */
     const invoke = (payload: Parts, deadlineMs: number, causalClock: CausalClock | undefined,
       answer: Answer): Invocation => {
-      const budget = create(deadlineMs, causalClock);
-      // A u32 and not 0 (realm.c).
-      const id = budget.id = invocationSeq = (invocationSeq + 1) >>> 0 || 1;
+      const budget = create(deadlineMs, causalClock, false);
+      // A u32, and neither the first nor the last (realm.c `LEFT`, `CUT_OFF`).
+      const id = budget.id = invocationSeq = invocationSeq % 0xfffffffe + 1;
       budget.answer = answer;
       invocations.set(id, budget);
       // Runs the entrypoint to its first await and drains the continuations it queued.
@@ -374,7 +398,7 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
         cancel: () => {
           budget.answer = undefined;
           if (budget.wallDeadline === Infinity) return;
-          hostCalls.add({ at: budget.wallDeadline, expire: () => { invocations.delete(id); } });
+          hostCalls.add({ at: budget.wallDeadline, expire: () => { end(id); } });
         },
       };
     };

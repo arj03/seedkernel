@@ -440,7 +440,7 @@ const rawRealm = `
 	      callFail: (_id, ptr, len) => { __raw.failed = new Uint8Array(bridge.engineRead(id, ptr, len)); },
 	    },
 	  });
-	  const call = (name, a, b, c, d) => bridge.engineCall(id, bridge.engineExport(id, name), a, b, c, d);
+	  const call = (name, a, b, c, d, e) => bridge.engineCall(id, bridge.engineExport(id, name), a, b, c, d, e);
 	  const stage = (text) => {
 	    const bytes = new TextEncoder().encode(text);
 	    bridge.engineWrite(id, call("R_Buf", bytes.length), bytes);
@@ -463,9 +463,9 @@ func TestRealmStraySettleDoesNotConsumeParkedCall(t *testing.T) {
 	bootRealm(t)
 	evalString(t, rawRealm+`; __raw.call("R_Invoke", 1, __raw.hostEmpty(), 0); String(__raw.parked)`)
 	steps := evalString(t, `[
-	  __raw.call("R_Settle", __raw.parked + 1000, 1, 0, 0), __raw.got(),
-	  __raw.call("R_Settle", __raw.parked, 1, 0, 0), __raw.got(),
-	  __raw.call("R_Settle", __raw.parked, 1, 0, 0), __raw.got(),
+	  __raw.call("R_Settle", __raw.parked + 1000, 1, 0, 0, 0), __raw.got(),
+	  __raw.call("R_Settle", __raw.parked, 1, 0, 0, 0), __raw.got(),
+	  __raw.call("R_Settle", __raw.parked, 1, 0, 0, 0), __raw.got(),
 	].join(",")`)
 	if steps != "0,0,0,1,0,1" {
 		t.Fatalf("settle results and settlements seen = %s, want 0,0,0,1,0,1", steps)
@@ -855,6 +855,89 @@ func TestGuestRealmWaiterKeepsItsOwnClock(t *testing.T) {
 		return new Uint8Array();
 	})`, 10*time.Second); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A call that runs out of time lets go of what it holds: the realm stops between jobs, and
+// what is left gets some grace, without host calls (§12.3). So neither permits its calls share
+// nor a loop that works for them is lost with it. realm-guest.test.mjs (testOutOfTimeLetsGo,
+// testLoopOutlivesItsWakers) runs more of this on the JS targets.
+func TestGuestRealmOutOfTimeLetsGo(t *testing.T) {
+	guestSeamRealm(t)
+	if _, err := qc.Eval("gate-seam.js", `
+		globalThis.__nevers = 0;
+		globalThis.__guestSeam = (name, tag) => {
+		  if (name !== "never") return Promise.resolve(tag);
+		  __nevers++;
+		  return new Promise(() => {});
+		};
+	`); err != nil {
+		t.Fatal("build seam:", err)
+	}
+	// Eight permits, and a loop. 1 holds every permit for calls that never answer, with 40 more
+	// in line; 2 wakes the loop and spins; 3 wants a permit and an item from the loop; 9 tells
+	// how many permits are out and wanted.
+	newTestRealmBudget(t, "{}", `
+		let out = 0, wake;
+		const waiting = [], items = [];
+		const admit = () => { while (waiting.length > 0 && out < 8) { out++; waiting.shift()(); } };
+		async function permit(name, tag) {
+		  if (out < 8) out++; else await new Promise((go) => waiting.push(go));
+		  try { return await host.call(name, tag); } finally { out--; admit(); }
+		}
+		(async () => {
+		  for (;;) {
+		    await new Promise((r) => { wake = r; });
+		    while (items.length > 0) { const it = items.shift(); it.resolve(await host.call("echo", it.tag)); }
+		  }
+		})();
+		const submit = (tag) => new Promise((resolve) => { items.push({ tag, resolve }); wake(); });
+		async function onHost(tag) {
+		  if (tag[0] === 9) return Uint8Array.of(out, waiting.length);
+		  globalThis.__deferred = true;
+		  if (tag[0] === 1) await Promise.all(Array.from({ length: 48 }, () => permit("never", tag)));
+		  if (tag[0] === 2) { submit(tag); for (;;) {} }
+		  await permit("echo", tag);
+		  return await submit(tag);
+		}
+	`, 2000)
+	defer func() { _, _ = qc.Eval("dispose.js", `__realm.dispose()`) }()
+
+	if _, err := callRealm(`(async () => {
+		const outcome = (n, ms) => __realm.call(Uint8Array.of(n), ms).then((b) => [...b].join(), (e) => e.message);
+		for (const n of [1, 2]) {
+		  const lost = await outcome(n, 300);
+		  if (!/deadline/.test(lost)) throw new Error("call " + n + " did not run out of time: " + lost);
+		  const next = await outcome(3);
+		  if (next !== "3") throw new Error("the call after " + n + " was not served: " + next);
+		}
+		if (__nevers !== 8) throw new Error("work in line went on past its deadline: " + __nevers + " host calls");
+		const left = await outcome(9);
+		if (left !== "0,0") throw new Error("permits out and wanted after all: " + left);
+		return new Uint8Array();
+	})`, 20*time.Second); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Jobs that each queue two more never run dry, and end with their call all the same, however
+// coarse the platform's clock (Windows moves its own half a millisecond or more at a time).
+func TestGuestRealmEndlessJobsEndAtTheDeadline(t *testing.T) {
+	guestSeamRealm(t)
+	if _, err := qc.Eval("build.js", `__buildGuestSeam([], null);`); err != nil {
+		t.Fatal("build seam:", err)
+	}
+	newTestRealmBudget(t, "{}", `
+		function again() { const p = Promise.resolve(); p.then(again); p.then(again); }
+		function onHost() { again(); return new Promise(() => {}); }
+	`, 200)
+	defer func() { _, _ = qc.Eval("dispose.js", `__realm.dispose()`) }()
+	start := time.Now()
+	if _, err := realmCall("again", nil); err == nil {
+		t.Fatal("jobs that never run dry were not stopped")
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("stopped after %s, want near the 200ms budget", d)
 	}
 }
 

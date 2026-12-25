@@ -650,8 +650,9 @@ class Link {
     const ok = this.framer.push(bytes, this.deliver);
     if (midway || this.framer.partial) {
       // As good as hearing a whole one, which may take longer than the keepalive waits.
-      this.arrivedAt = this.heardAt = this.lastSeen = now();
+      this.arrivedAt = this.heardAt = now();
       this.lastLook = null;
+      this.markTraffic();
     }
     if (ok === true) return this.lastStep;
     if (ok === false) { this.refuse(); return; }

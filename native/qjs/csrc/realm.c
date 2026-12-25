@@ -11,9 +11,9 @@
    would be interpreted JS on the native target: each entry arms the execution deadline,
    runs the guest, drains the jobs it queued and disarms, in one crossing; and the
    host-call ledger (count and byte caps, admission before the payload leaves the guest) is
-   kept here. An entry answers -1 when the deadline fired (the realm survives it), a value
-   at most -2 for a failure whose text is the first (-2 - r) bytes of the exchange buffer,
-   or a non-negative result: the DEFERRED and OTHERS bits.
+   kept here. An entry answers -1 when it ran past its deadline (the realm survives it), a
+   value at most -2 for a failure whose text is the first (-2 - r) bytes of the exchange
+   buffer, or a non-negative result: the DEFERRED and OTHERS bits.
 
    The exchange buffer moves only when it grows (R_Buf), and every import that hands the
    embedder bytes passes its address, so an embedder can keep the address between calls.
@@ -36,7 +36,8 @@ JSContext *QJS_New(uint64_t memory_limit, int track_rejections);
 JSValue QJS_OwnArrayBuffer(JSContext *ctx, uint8_t *buf, size_t len);
 void QJS_SetDeadline(int64_t ns_from_now);
 int64_t QJS_DeadlineLeft(void);
-int QJS_TakeInterrupted(void);
+int QJS_Late(void);
+int QJS_TakeLate(void);
 
 /* A guest's host.call. The exchange buffer at `buf` holds the name (|name_len| bytes; a
    negative length marks one that is not ASCII) and then the payload. remaining_ms is what
@@ -55,10 +56,11 @@ extern void realm_call_fail(double id, const char *msg, int32_t len);
 
 enum { ANSWER_PARKED, ANSWER_BYTES, ANSWER_THROW = 3 };
 
-/* An entry's result: the guest deferred its answer; jobs of another turn wait (R_Next). */
+/* An entry's result: the guest deferred its answer; jobs wait that are not for this entry
+   (R_Next). */
 enum { DEFERRED = 1, OTHERS = 2 };
 
-#define INTERRUPTED (-1)
+#define OUT_OF_TIME (-1)
 #define FIRST_BUF 4096
 
 static JSContext *ctx;
@@ -166,9 +168,16 @@ static int32_t fail(void)
 /* ── whose code runs ───────────────────────────────────────────────────────
    Each invocation is a turn, an object that owns the jobs its code waits for (owner.patch):
    a promise one invocation settles resumes another that awaits it, and that code belongs on
-   its own clock. So an entry runs the jobs of one turn and stops at another's, which the
-   embedder enters under that one's deadline (R_Next, R_Resume). The object holds the
-   invocation's id until the guest answers it, and 0 after. */
+   its own clock. So an entry stops at the jobs of another turn, which the embedder enters
+   under that one's deadline (R_Next, R_Resume).
+
+   The object holds the invocation's id until that is over: the guest answered it, or the
+   embedder failed it and says so. What it leaves behind has no clock of its own. If its
+   time was up it is CUT_OFF, and any entry runs it: refused its host calls in one with no
+   time left, it lets go of what it holds. Else it is LEFT, a loop that serves every
+   invocation, say, and waits for an entry with time left. */
+enum { LEFT = 0 };
+#define CUT_OFF UINT32_MAX
 static JSClassID turn_class;
 static int own_turns;
 
@@ -177,31 +186,59 @@ static uint32_t turn_id(JSValueConst turn)
     return (uint32_t)(uintptr_t)JS_GetOpaque(turn, turn_class);
 }
 
-/* Runs the queued jobs up to another turn's: 0, OTHERS, or the failure of the job that
-   threw. What an answered invocation left behind goes on in the turn that resumes it,
-   except in an own_turns realm, where it is a turn too. */
+/* The invocation `turn` belongs to is over. In an own_turns realm its work goes on as a
+   turn of its own, so none is cut off. */
+static void end_turn(JSValueConst turn, int out_of_time)
+{
+    if (turn_id(turn) != LEFT)
+        JS_SetOpaque(turn, (void *)(uintptr_t)(out_of_time && !own_turns ? CUT_OFF : LEFT));
+}
+
+/* Whether a job of `owner` is for the entry of `turn`. */
+static int is_for(JSValueConst owner, JSValueConst turn)
+{
+    uint32_t id = turn_id(owner);
+    int own = JS_VALUE_GET_PTR(owner) == JS_VALUE_GET_PTR(turn);
+    if (id == CUT_OFF)
+        return 1;
+    if (id != LEFT)
+        return own;
+    return (own || !own_turns) && QJS_DeadlineLeft() != 0;
+}
+
+/* Runs the queued jobs up to one that is not for this entry, or until the deadline: 0,
+   OTHERS, or the failure of the job that threw. Each runs as its own turn's, so what it
+   waits for next is that turn's too, and a loop that outlives its invocation never becomes
+   part of the one that woke it. */
 static int32_t run_jobs(void)
 {
     JSRuntime *rt = JS_GetRuntime(ctx);
     JSContext *job_ctx;
-    while (JS_IsJobPending(rt)) {
-        JSValueConst next = JS_GetPendingJobOwner(rt);
-        if (JS_VALUE_GET_PTR(next) != JS_VALUE_GET_PTR(JS_GetJobOwner(rt)) && (own_turns || turn_id(next)))
-            return OTHERS;
+    JSValue turn = JS_DupValue(ctx, JS_GetJobOwner(rt));
+    int32_t r = 0;
+    while (r == 0 && JS_IsJobPending(rt) && !QJS_Late()) {
+        JSValueConst owner = JS_GetPendingJobOwner(rt);
+        if (!is_for(owner, turn)) {
+            r = OTHERS;
+            break;
+        }
+        if (JS_VALUE_GET_PTR(owner) != JS_VALUE_GET_PTR(JS_GetJobOwner(rt)))
+            JS_SetJobOwner(rt, JS_DupValue(ctx, owner));
         if (JS_ExecutePendingJob(rt, &job_ctx) < 0)
-            return fail();
+            r = fail();
     }
-    return 0;
+    JS_FreeValue(ctx, turn);
+    return r;
 }
 
-/* Ends an entry: disarms the deadline, and lets a fired deadline outrank the result. */
+/* Ends an entry: disarms the deadline, and lets having run past it outrank the result. */
 static int32_t leave(int32_t r)
 {
     QJS_SetDeadline(0);
-    if (QJS_TakeInterrupted()) {
+    if (QJS_TakeLate()) {
         if (JS_HasException(ctx))
             JS_FreeValue(ctx, JS_GetException(ctx));
-        return INTERRUPTED;
+        return OUT_OF_TIME;
     }
     return r;
 }
@@ -434,10 +471,13 @@ out:
     return v;
 }
 
-/* The guest answers the invocation whose turn it is. */
-static void answered(void)
+/* The guest answers invocation `id`, whose turn this is unless the guest handed its answer
+   to another's code (a thenable of its own), which that does not end. */
+static void answered(double id)
 {
-    JS_SetOpaque(JS_GetJobOwner(JS_GetRuntime(ctx)), NULL);
+    JSValueConst turn = JS_GetJobOwner(JS_GetRuntime(ctx));
+    if ((double)turn_id(turn) == id)
+        end_turn(turn, QJS_DeadlineLeft() == 0);
 }
 
 /* An invocation's answer, bytes as host.call takes them: one buffer is lent as it is, and
@@ -450,9 +490,9 @@ static JSValue call_done(JSContext *c, JSValueConst this_val, int argc, JSValueC
     static const char msg[] = "guest: entrypoint result is not bytes";
     double id;
     size_t len;
-    answered();
     if (JS_ToFloat64(c, &id, argv[0]) < 0)
         return JS_EXCEPTION;
+    answered(id);
     Parts p;
     if (parts_take(c, argv[1], &p) < 0)
         return JS_EXCEPTION;
@@ -485,9 +525,9 @@ static JSValue call_fail(JSContext *c, JSValueConst this_val, int argc, JSValueC
     (void)argc;
     double id;
     size_t len;
-    answered();
     if (JS_ToFloat64(c, &id, argv[0]) < 0)
         return JS_EXCEPTION;
+    answered(id);
     const char *msg = JS_ToCStringLen(c, &len, argv[1]);
     if (!msg)
         return JS_EXCEPTION;
@@ -504,9 +544,8 @@ static void set_global_fn(const char *name, JSCFunction *fn, int length)
 }
 
 /* Builds the realm: intrinsics, a heap capped at memory_limit bytes, the host-call caps,
-   the three seam functions, and the exchange buffer. With turns_own, whatever an answered
-   invocation left behind is a turn of its own (run_jobs). 0, or -2 when the engine could
-   not start. */
+   the three seam functions, and the exchange buffer. With turns_own, whatever an invocation
+   left behind is a turn of its own (is_for). 0, or -2 when the engine could not start. */
 int32_t R_Init(double memory_limit, int32_t outstanding_calls, double outstanding_bytes, int32_t turns_own)
 {
     static const JSClassDef turn_def = { "Turn" };
@@ -556,7 +595,7 @@ int32_t R_Eval(int32_t len, int32_t preamble, double deadline_ns)
 }
 
 /* Runs one invocation, __start(id, the len bytes of the exchange buffer), and drains the
-   jobs it queued. The id is a u32 and not 0. */
+   jobs it queued. The id is a u32, and neither LEFT nor CUT_OFF. */
 int32_t R_Invoke(double id, int32_t len, double deadline_ns)
 {
     JSValue turn = JS_NewObjectClass(ctx, turn_class);
@@ -579,28 +618,31 @@ int32_t R_Invoke(double id, int32_t len, double deadline_ns)
     return leave(jobs < 0 ? jobs : jobs | (deferred == 1 ? DEFERRED : 0));
 }
 
-/* The invocation the next job belongs to, 0 for one the guest has answered, or -1 with no
-   job waiting. */
+/* The invocation the next job belongs to, or LEFT or CUT_OFF for one that is over, or -1
+   with no job waiting. */
 double R_Next(void)
 {
     JSRuntime *rt = JS_GetRuntime(ctx);
     return JS_IsJobPending(rt) ? turn_id(JS_GetPendingJobOwner(rt)) : -1;
 }
 
-/* Runs the jobs of the turn next in the queue. */
-int32_t R_Resume(double deadline_ns)
+/* Runs the jobs from the next one on, as an entry of its turn. `over` tells that the
+   embedder failed that turn's invocation, or that its time ran out. */
+int32_t R_Resume(double deadline_ns, int32_t over)
 {
     JSRuntime *rt = JS_GetRuntime(ctx);
     JS_SetJobOwner(rt, JS_DupValue(ctx, JS_GetPendingJobOwner(rt)));
+    if (over)
+        end_turn(JS_GetJobOwner(rt), 1);
     QJS_SetDeadline((int64_t)deadline_ns);
     return leave(run_jobs());
 }
 
 /* Settles a parked host.call, resolving it with the len bytes of the exchange buffer when
    ok is 1 or rejecting it with them as the message, and drains the continuation, on the turn
-   that made the call. An answer the ledger cannot hold rejects with the reason instead. 0
-   for a call no longer parked, which there is nothing to settle. */
-int32_t R_Settle(double call_id, int32_t ok, int32_t len, double deadline_ns)
+   that made the call, `over` as in R_Resume. An answer the ledger cannot hold rejects with
+   the reason instead. 0 for a call no longer parked, which there is nothing to settle. */
+int32_t R_Settle(double call_id, int32_t ok, int32_t len, double deadline_ns, int32_t over)
 {
     int i = find_call(call_id);
     if (i < 0) {
@@ -616,6 +658,8 @@ int32_t R_Settle(double call_id, int32_t ok, int32_t len, double deadline_ns)
         arg = ok ? staged((size_t)len) : JS_NewStringLen(ctx, (const char *)xbuf, (size_t)len);
     }
     unstage();
+    if (over)
+        end_turn(calls[i].turn, 1);
     JS_SetJobOwner(JS_GetRuntime(ctx), JS_DupValue(ctx, calls[i].turn));
     release(i);
     JSValue args[3] = { JS_NewFloat64(ctx, call_id), JS_NewBool(ctx, ok), arg };

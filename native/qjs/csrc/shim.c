@@ -29,44 +29,61 @@ extern JSValue qjs_call_go(JSContext *ctx, JSValueConst this_val, int argc,
 
    The deadline is absolute (js__hrtime_ns), set through QJS_SetDeadline so the embedder
    never shares a clock origin with the module: it passes a duration, and the module
-   resolves it against the clock the handler reads. 0 disarms. Each runtime is its own
-   module instance, so these statics are per runtime. */
-static int64_t deadline_ns;
-static int interrupted;
+   resolves it against the clock the handler reads. 0 disarms. A negative one is grace: the
+   code's time is up, and it has that long to let go of what it holds. Each runtime is its
+   own module instance, so these statics are per runtime.
+
+   The first look past the deadline only marks it late, and the second interrupts. So a job
+   that is short when the time runs out finishes, and an embedder that stops between jobs
+   (realm.c, run_jobs) cuts none in half: one that dies halfway never runs its `finally`. */
+#define NO_DEADLINE INT64_MAX
+static int64_t deadline_ns = NO_DEADLINE;
+static int grace;
+static int late;
 
 static int deadline_handler(JSContext *ctx, void *opaque)
 {
     (void)ctx;
     (void)opaque;
-    if (deadline_ns <= 0 || (int64_t)js__hrtime_ns() <= deadline_ns)
+    if (deadline_ns == NO_DEADLINE || (int64_t)js__hrtime_ns() <= deadline_ns)
         return 0;
-    interrupted = 1;
-    return 1;
+    int again = late;
+    late = 1;
+    return again;
 }
 
 void QJS_SetDeadline(int64_t ns_from_now)
 {
-    deadline_ns = ns_from_now > 0 ? (int64_t)js__hrtime_ns() + ns_from_now : 0;
+    grace = ns_from_now < 0;
+    deadline_ns = ns_from_now ? (int64_t)js__hrtime_ns() + (grace ? -ns_from_now : ns_from_now) : NO_DEADLINE;
 }
 
-/* What is left of the armed deadline in ns: 0 once it has passed, -1 when none is armed. */
+/* What is left of the armed deadline in ns: 0 once it has passed and in grace, -1 when none
+   is armed. */
 int64_t QJS_DeadlineLeft(void)
 {
-    if (deadline_ns <= 0)
+    if (deadline_ns == NO_DEADLINE)
         return -1;
+    if (grace)
+        return 0;
     int64_t left = deadline_ns - (int64_t)js__hrtime_ns();
     return left > 0 ? left : 0;
 }
 
-/* Whether the deadline has fired since this was last asked, and clears the flag. The
-   embedder cannot learn it any other way: the throw lands in whatever job was running,
-   and a job's exception is consumed by the job loop rather than returned to whoever
-   drained the queue. */
-int QJS_TakeInterrupted(void)
+/* Whether the running code was found past the deadline. */
+int QJS_Late(void)
 {
-    int fired = interrupted;
-    interrupted = 0;
-    return fired;
+    return late;
+}
+
+/* As QJS_Late, and clears it. The embedder cannot learn it any other way: the throw lands
+   in whatever job was running, and a job's exception is consumed by the job loop rather
+   than returned to whoever drained the queue. */
+int QJS_TakeLate(void)
+{
+    int was = late;
+    late = 0;
+    return was;
 }
 
 /* ── unhandled rejections ────────────────────────────────────────────────────

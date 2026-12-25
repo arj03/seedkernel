@@ -290,6 +290,11 @@ console.log("\n§4.3 — the guest realm has an execution budget");
   });
   ok(caughtProbe.status === 0 && !caughtProbe.error,
     `a guest that turns its interrupt into a rejection is stopped all the same (${caughtProbe.error?.message ?? caughtProbe.stderr.trim()})`);
+  const endlessProbe = spawnSync(process.execPath, [join(root, "tests/fixtures/guest-endless-jobs.mjs")], {
+    timeout: 5000, encoding: "utf8",
+  });
+  ok(endlessProbe.status === 0 && !endlessProbe.error,
+    `jobs that queue more jobs end with their call, on a clock that moves a millisecond at a time (${endlessProbe.error?.message ?? endlessProbe.stderr.trim()})`);
   const getterProbe = spawnSync(process.execPath, [join(root, "tests/fixtures/guest-entry-getters.mjs")], {
     timeout: 3000, encoding: "utf8",
   });

@@ -23,7 +23,7 @@ script, and nothing more.
   buffer only, with the per-call work (arming the deadline, draining jobs, the
   host-call ledger) compiled in rather than interpreted.
 - **`qjs.wasm`** — the shim and the realm ABI linked against the engine, checked in
-  (~785 KiB), so a clone builds with nothing but Go and Node. The host blob carries it
+  (~786 KiB), so a clone builds with nothing but Go and Node. The host blob carries it
   (`WASM/scripts/build-host-blob.mjs`), and every target takes it from there.
 
 `./build-qjs.sh` rebuilds it: fetches quickjs-ng at the commit pinned in the script,
@@ -53,9 +53,11 @@ Upstream: https://github.com/quickjs-ng/quickjs (MIT)
   is empty, and `QJS_TakeRejection` hands them over.
 - An `R_*` entry that runs guest code takes its deadline in ns from now, `0` for none; the
   module resolves it against its own monotonic clock, so the host passes a duration and
-  never has to share a clock origin. The entry answers -1 when the deadline fired, from a
-  flag the interrupt sets: an interrupt that lands in a promise-reaction job has its
-  exception consumed by the job loop rather than returned to whoever pumped it.
+  never has to share a clock origin. A negative one is grace for code whose time is up:
+  that long, with every host call refused. The entry answers -1 when it ran past its
+  deadline, from a flag the interrupt handler sets: an interrupt that lands in a
+  promise-reaction job has its exception consumed by the job loop rather than returned to
+  whoever pumped it.
 - The module is a WASI reactor: `_initialize` runs once, at instantiation. Its shadow
   stack is 2 MiB, first in linear memory; the engine's own limit (its default, 1 MiB)
   throws well before the end of it.
