@@ -18,9 +18,8 @@ export const TRANSPORT_APP_CONFIG = Object.freeze({
   // `lookAtLine`). 0 looks at no line, though an accept still asks once authenticated and
   // every ask is answered.
   linkKeepaliveMs: 15_000,
-  // How long a correlation waits to hear from its peer, once the request has gone out and
-  // while no longer message is coming in. Set it below the invocation deadline for an app to
-  // have time to try another holder.
+  // How long a correlation waits for its peer. Set it below the invocation deadline for an
+  // app to have time to try another holder.
   requestTimeoutMs: 10_000,
   admitPeers: Object.freeze([]),
   // Peers to dial, as `pk[.secret]@dest` (core.js `peerRef`). Deployment-specific, so set

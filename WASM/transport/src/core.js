@@ -108,8 +108,8 @@ const maxAuthed = policy("maxAuthedLinks");
 const linkIdleTimeoutMs = policy("linkIdleTimeoutMs");
 // How long a link may hear nothing before its keepalive looks at the line (ake.js `lookAtLine`).
 const linkKeepaliveMs = policy("linkKeepaliveMs");
-// How long an open correlation waits to hear from its peer (router.js `onWake`): the
-// transport's bound on its own state, not the caller's deadline, which the host owns.
+// How long an open correlation waits for its response: the transport's bound on its own
+// state, not the caller's deadline, which the host owns.
 const requestTimeoutMs = policy("requestTimeoutMs");
 // The whole pre-auth handshake, and an accept's shorter clock until a msg1 opens.
 const handshakeTimeoutMs = policy("handshakeTimeoutMs");
