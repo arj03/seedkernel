@@ -28,6 +28,9 @@ class LengthFramer {
 
   raiseCap() { this.cap = maxFrameBytes; }
 
+  /** Whether part of a message is in, and the rest is not. */
+  get partial() { return this.parts.bytes > 0; }
+
   /** Drop what is buffered: the link refused its peer and reads nothing more (ake.js `stall`). */
   discard() { this.parts = new Pieces(MERGE_BELOW); }
 
@@ -182,6 +185,9 @@ class WsFramer {
   }
 
   raiseCap() { this.cap = maxFrameBytes; this.wholeOnly = false; }
+
+  /** As `LengthFramer`'s, but for a read still on the read chain. */
+  get partial() { return this.parts.bytes + this.frags.bytes > 0; }
 
   /** Drop what is buffered: the link refused its peer and reads nothing more (ake.js `stall`). */
   discard() { this.parts = new Pieces(MERGE_BELOW); this.frags = new Pieces(MERGE_BELOW); }

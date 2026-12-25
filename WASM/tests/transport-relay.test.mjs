@@ -529,6 +529,20 @@ await test("a peer reached only through a relay is handed one frame's worth of r
   assert(got.length === 6, "every request is answered once the relay forwards");
 });
 
+await test("a request held back from the relay starts its clock when it goes out", async (keep) => {
+  // B answers 450 ms after it hears a request. The three A holds back until the first three
+  // are answered wait 900 ms in all, past A's 700 ms timeout, but only 450 ms for B.
+  const relay = new FakeRelay("relay:1");
+  const A = keep(await relayNode(relay, { transportConfig: { requestTimeoutMs: 700 } }));
+  const B = keep(await relayNode(relay, {
+    onHostAnswer: (name, answer) => (name === "link/deliver" ? settle(450).then(() => answer) : answer),
+  }));
+  await relayed(A, B);
+  const answers = Array.from({ length: 6 }, (_, i) => A.requestAsHost(B.peerId, PROTO, new Uint8Array(600_000).fill(i))
+    .then((r) => r[0], () => "failed"));
+  assert((await Promise.all(answers)).join() === "0,1,2,3,4,5", `each gets its answer, got ${await Promise.all(answers)}`);
+});
+
 await test("requests sent to a peer before its relayed link is up are all answered", async (keep) => {
   const relay = new FakeRelay("relay:1");
   const A = keep(await relayNode(relay));

@@ -343,6 +343,36 @@ await test("a silent peer's correlation is retired on the transport's own timeou
   assert(await aUp(st), "retiring one correlation does not close its healthy link");
 });
 
+await test("an answer still coming in keeps its request, and one that stops does not", async (keep) => {
+  // B's answer reaches A in slices, 60 ms apart: longer in all than A's 200 ms timeout.
+  const st = keep(await upPair({ stream: true }, { transportConfig: { requestTimeoutMs: 200 } }));
+  const wire = async () => {
+    st.chans[1].hold();
+    const t0 = Date.now();
+    const answer = st.A.request(st.B.peerId, PROTO, generatorRequest(40_000, 3))
+      .then((r) => r.length, () => `failed after ${Date.now() - t0} ms`);
+    await until(() => st.chans[1].held.reduce((n, b) => n + b.length, 0) > 40_000, 1000, "the answer held on the wire");
+    st.chans[1].holding = false;
+    const bytes = Buffer.concat(st.chans[1].held.splice(0));
+    return { t0, answer, slices: Array.from({ length: 8 }, (_, i) => bytes.subarray(i * bytes.length / 8, (i + 1) * bytes.length / 8)) };
+  };
+  const slow = await wire();
+  for (const s of slow.slices) {
+    st.chans[0].msg(s);
+    await settle(60);
+  }
+  const got = await slow.answer;
+  assert(got === 40_000, `an answer on its way is waited for, got ${got}`);
+
+  const cut = await wire();
+  for (const s of cut.slices.slice(0, 4)) st.chans[0].msg(s);
+  const lost = await cut.answer;
+  assert(typeof lost === "string" && Date.now() - cut.t0 < 1500, `one that stopped halfway fails on the timeout, got ${lost}`);
+  for (const s of cut.slices.slice(4)) st.chans[0].msg(s);
+  const next = await st.A.request(st.B.peerId, PROTO, Uint8Array.of(8));
+  assert(next.length === 1 && next[0] === 8, "and its late end settles nothing else");
+});
+
 await test("peer loss settles a pending request even with its retention timeout disabled", async (keep) => {
   const st = keep(await upPair(undefined, { transportConfig: { requestTimeoutMs: 0 } }));
   st.chans[1].hold();

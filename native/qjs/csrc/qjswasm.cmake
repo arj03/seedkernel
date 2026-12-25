@@ -79,4 +79,6 @@ target_link_options(qjswasm PRIVATE
     "LINKER:--export=R_Eval"
     "LINKER:--export=R_Invoke"
     "LINKER:--export=R_Settle"
+    "LINKER:--export=R_Next"
+    "LINKER:--export=R_Resume"
 )

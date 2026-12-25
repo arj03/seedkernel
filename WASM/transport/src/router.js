@@ -128,6 +128,13 @@ class Router {
     }
   }
 
+  /** When part of a longer message last came in from the peer, on any of its links: an
+   *  answer may come back on another than its request went out on (`sendOn`). */
+  arrivedAt(peerId) {
+    const pool = this.pools.get(peerId);
+    return pool ? Math.max(...[...pool.links, ...pool.held].map((l) => l.arrivedAt)) : -Infinity;
+  }
+
   /** Take a link out of its peer's pool; removing the last one marks the peer down. */
   remove(link) {
     const pid = link.peerId;
@@ -159,7 +166,8 @@ const RES_HEAD_LEN = 1 + 4;
 
 class ReqRes {
   constructor() {
-    // By corr: {to, d, due}, the deferred that answers the app and when it times out.
+    // By corr: {to, d, due, end}: the deferred that answers the app, when the request times
+    // out, and when the call that made it does, past which nobody hears an answer.
     this.pending = new Map();
     // Random, so the answer to a request of this node's earlier run, which the peer sends on
     // the link it has now, matches none of this run's.
@@ -206,8 +214,8 @@ class ReqRes {
 
   /** Send one request for an app. `d` is its deferred (null for noReply, corr 0). `proto`
    *  and `payload` are borrowed views, so the frame is built before any await.
-   *  `requestTimeoutMs` bounds the correlation, not the caller (§12.3); a frame no link
-   *  accepted fails at once. */
+   *  `requestTimeoutMs` bounds the wait for the peer, from when the request goes out, not
+   *  the caller (§12.3); a frame no link accepted fails at once. */
   request(d, to, proto, payload, noReply) {
     const corr = noReply ? 0 : this.nextCorr++;
     // corr is a u32 on the wire; 0 is noReply's.
@@ -219,9 +227,13 @@ class ReqRes {
     frame.set(proto, REQ_HEAD_LEN);
     frame.set(payload, REQ_HEAD_LEN + proto.length);
     if (noReply) { this.put(to, frame); return; }
-    const p = { to, d, due: requestTimeoutMs > 0 ? dueIn(requestTimeoutMs) : Infinity, relayedBytes: 0, held: null, link: null };
+    const p = { to, d, due: Infinity, end: now() + (HOST.deadlineMs ?? Infinity), relayedBytes: 0, held: null, link: null };
     this.pending.set(corr, p);
-    if (!router.relayedOnly(to)) { this.put(to, frame); return; }
+    if (!router.relayedOnly(to)) {
+      this.dueBy(p, now() + requestTimeoutMs);
+      this.put(to, frame);
+      return;
+    }
     // A relay may meter its splices, and whatever is handed to one waits there, past
     // recall, even once a direct link replaces it. So a peer reached only through relays
     // has one frame's worth of requests unanswered at a time, the rest held here, unsealed,
@@ -231,6 +243,12 @@ class ReqRes {
     p.held = frame;
     q.waiting.push(corr);
     this.pumpRelayed(to);
+    if (p.held) this.dueBy(p, Infinity);
+  }
+
+  /** Time `p` out at `at`, or when its caller has gone if that is sooner. */
+  dueBy(p, at) {
+    if (requestTimeoutMs > 0) wakeBy(p.due = Math.min(p.end, at));
   }
 
   /** Send what a peer's window has room for: a frame's worth through a relay, and once a
@@ -252,6 +270,7 @@ class ReqRes {
       p.held = null;
       p.relayedBytes = frame.length;
       q.bytes += frame.length;
+      this.dueBy(p, now() + requestTimeoutMs);
       this.put(to, frame);
     }
     if (q.waiting.size === 0 && q.bytes === 0) this.relayed.delete(to);
@@ -335,14 +354,16 @@ class ReqRes {
     }
   }
 
-  /** One wake (core.js `onWake`): fail timed-out requests. `pending` is in due order, so
-   *  the walk stops at the first one still waiting. */
+  /** One wake (core.js `onWake`): fail timed-out requests, and answer when the next is due.
+   *  A longer message coming in puts a deadline off, as it may be the answer, or ahead of
+   *  it on the wire. */
   onWake(t) {
-    if (requestTimeoutMs <= 0) return Infinity;
+    let next = Infinity;
     for (const [corr, p] of this.pending) {
-      if (t < p.due) return p.due;
-      this.finish(corr, null);
+      if (t >= p.due) p.due = Math.min(p.end, router.arrivedAt(p.to) + requestTimeoutMs);
+      if (t >= p.due) this.finish(corr, null);
+      else next = Math.min(next, p.due);
     }
-    return Infinity;
+    return next;
   }
 }

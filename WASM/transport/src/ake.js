@@ -327,6 +327,7 @@ class Link {
     this.due = Infinity;      // when the handshake deadline or the idle window ends
     this.lastSeen = 0;        // when anything last crossed, for the idle window
     this.heardAt = 0;         // when the peer last showed it is there (`lookAtLine`)
+    this.arrivedAt = -Infinity; // when a read last held part of a longer message
     this.keepsAlive = false;  // the peer answers keepalives
     this.lastLook = null;     // the channel's backlog as `lookAtLine` saw it since `heardAt`
     this.sendKey = null;
@@ -644,7 +645,9 @@ class Link {
     }
     // Steps settle in order and never reject, so the read is done when the last one is.
     this.lastStep = undefined;
+    const midway = this.framer.partial;
     const ok = this.framer.push(bytes, this.deliver);
+    if (midway || this.framer.partial) this.arrivedAt = now();
     if (ok === true) return this.lastStep;
     if (ok === false) { this.refuse(); return; }
     return ok.then((good) => (good ? this.lastStep : this.refuse()));

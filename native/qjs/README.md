@@ -15,12 +15,15 @@ script, and nothing more.
   to the engine before the build.
 - **`csrc/dispatch.patch`** — runs the bytecode loop as a `switch`: wasm has no indirect
   goto, so a computed one costs a table load on every opcode.
+- **`csrc/owner.patch`**: gives each promise reaction the owner that was current when it was
+  registered, so `realm.c` knows whose job is next and stops at another invocation's, which
+  the driver then enters under that one's deadline.
 - **`csrc/realm.c`** — the realm ABI (`R_*`) a guest realm is driven through from
   JS over the engine table (`WASM/host/engine-realm.ts`): numbers and one exchange
   buffer only, with the per-call work (arming the deadline, draining jobs, the
   host-call ledger) compiled in rather than interpreted.
 - **`qjs.wasm`** — the shim and the realm ABI linked against the engine, checked in
-  (~783 KiB), so a clone builds with nothing but Go and Node. The host blob carries it
+  (~785 KiB), so a clone builds with nothing but Go and Node. The host blob carries it
   (`WASM/scripts/build-host-blob.mjs`), and every target takes it from there.
 
 `./build-qjs.sh` rebuilds it: fetches quickjs-ng at the commit pinned in the script,

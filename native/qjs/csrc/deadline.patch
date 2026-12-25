@@ -26,6 +26,23 @@ index e0cd280..c5054f8 100644
      if ((uint64_t)n <= JS_ATOM_MAX_INT) {
          return __JS_AtomFromUInt32((uint32_t)n);
      } else {
+@@ -8854,13 +8860,15 @@ static void JS_ThrowInterrupted(JSContext *ctx)
+ static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
+ {
+     JSRuntime *rt = ctx->rt;
+-    ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
+     if (rt->interrupt_handler) {
+         if (rt->interrupt_handler(ctx, rt->interrupt_opaque)) {
+             JS_ThrowInterrupted(ctx);
+             return -1;
+         }
+     }
++    /* not once the handler says stop: every poll then asks it again, as some
++       built-ins turn the throw into a rejection the code could go on from */
++    ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
+     return 0;
+ }
+ 
 @@ -8873,6 +8879,19 @@ static inline __exception int js_poll_interrupts(JSContext *ctx)
      }
  }

@@ -1,0 +1,162 @@
+diff --git a/quickjs.c b/quickjs.c
+index c81a894..e7d8d46 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -394,6 +394,7 @@ struct JSRuntime {
+ 
+     JSPromiseHook *promise_hook;
+     void *promise_hook_opaque;
++    JSValue job_owner; /* see JS_SetJobOwner */
+     // for smuggling the parent promise from js_promise_then
+     // to js_promise_constructor
+     JSValueLink *parent_promise;
+@@ -1085,6 +1086,7 @@ typedef struct JSJobEntry {
+     struct list_head link;
+     JSContext *ctx;
+     JSJobFunc *job_func;
++    JSValue owner;
+     int argc;
+     JSValue argv[];
+ } JSJobEntry;
+@@ -1255,6 +1257,7 @@ typedef struct JSPromiseReactionData {
+     struct list_head link; /* not used in promise_reaction_job */
+     JSValue resolving_funcs[2];
+     JSValue handler;
++    JSValue owner; /* the job owner when it was registered */
+ } JSPromiseReactionData;
+ 
+ enum {
+@@ -2415,6 +2418,7 @@ JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options)
+     init_list_head(&rt->string_list);
+ #endif
+     init_list_head(&rt->job_list);
++    rt->job_owner = JS_UNDEFINED;
+ 
+     rt->random_bytes = random_bytes;
+     rt->random_opaque = random_opaque;
+@@ -2669,9 +2673,27 @@ void JS_SetSharedArrayBufferFunctions(JSRuntime *rt,
+     rt->sab_funcs = *sf;
+ }
+ 
+-/* return 0 if OK, < 0 if exception */
+-int JS_EnqueueJob(JSContext *ctx, JSJobFunc *job_func,
+-                  int argc, JSValueConst *argv)
++void JS_SetJobOwner(JSRuntime *rt, JSValue owner)
++{
++    JSValue last = rt->job_owner;
++    rt->job_owner = owner;
++    JS_FreeValueRT(rt, last);
++}
++
++JSValueConst JS_GetJobOwner(JSRuntime *rt)
++{
++    return rt->job_owner;
++}
++
++JSValueConst JS_GetPendingJobOwner(JSRuntime *rt)
++{
++    if (!JS_IsJobPending(rt))
++        return JS_UNDEFINED;
++    return list_entry(rt->job_list.next, JSJobEntry, link)->owner;
++}
++
++static int js_enqueue_job(JSContext *ctx, JSJobFunc *job_func,
++                          int argc, JSValueConst *argv, JSValueConst owner)
+ {
+     JSRuntime *rt = ctx->rt;
+     JSJobEntry *e;
+@@ -2684,6 +2706,7 @@ int JS_EnqueueJob(JSContext *ctx, JSJobFunc *job_func,
+         return -1;
+     e->ctx = ctx;
+     e->job_func = job_func;
++    e->owner = js_dup(owner);
+     e->argc = argc;
+     for(i = 0; i < argc; i++) {
+         e->argv[i] = js_dup(argv[i]);
+@@ -2692,6 +2715,13 @@ int JS_EnqueueJob(JSContext *ctx, JSJobFunc *job_func,
+     return 0;
+ }
+ 
++/* return 0 if OK, < 0 if exception */
++int JS_EnqueueJob(JSContext *ctx, JSJobFunc *job_func,
++                  int argc, JSValueConst *argv)
++{
++    return js_enqueue_job(ctx, job_func, argc, argv, ctx->rt->job_owner);
++}
++
+ bool JS_IsJobPending(JSRuntime *rt)
+ {
+     return !list_empty(&rt->job_list);
+@@ -2726,6 +2756,7 @@ int JS_ExecutePendingJob(JSRuntime *rt, JSContext **pctx)
+     res = e->job_func(e->ctx, e->argc, vc(e->argv));
+     for(i = 0; i < e->argc; i++)
+         JS_FreeValue(ctx, e->argv[i]);
++    JS_FreeValue(ctx, e->owner);
+     if (JS_IsException(res))
+         ret = -1;
+     else
+@@ -2828,9 +2859,11 @@ void JS_FreeRuntime(JSRuntime *rt)
+ 
+     rt->in_free = true;
+     JS_FreeValueRT(rt, rt->current_exception);
++    JS_FreeValueRT(rt, rt->job_owner);
+ 
+     list_for_each_safe(el, el1, &rt->job_list) {
+         JSJobEntry *e = list_entry(el, JSJobEntry, link);
++        JS_FreeValueRT(rt, e->owner);
+         for(i = 0; i < e->argc; i++)
+             JS_FreeValueRT(rt, e->argv[i]);
+         js_free_rt(rt, e);
+@@ -56460,6 +56493,7 @@ static void promise_reaction_data_free(JSRuntime *rt,
+     JS_FreeValueRT(rt, rd->resolving_funcs[0]);
+     JS_FreeValueRT(rt, rd->resolving_funcs[1]);
+     JS_FreeValueRT(rt, rd->handler);
++    JS_FreeValueRT(rt, rd->owner);
+     js_free_rt(rt, rd);
+ }
+ 
+@@ -56574,7 +56608,7 @@ static void fulfill_or_reject_promise(JSContext *ctx, JSValueConst promise,
+         args[2] = rd->handler;
+         args[3] = js_bool(is_reject);
+         args[4] = value;
+-        JS_EnqueueJob(ctx, promise_reaction_job, 5, args);
++        js_enqueue_job(ctx, promise_reaction_job, 5, args, rd->owner);
+         list_del(&rd->link);
+         promise_reaction_data_free(ctx->rt, rd);
+     }
+@@ -56783,6 +56817,7 @@ static void js_promise_mark(JSRuntime *rt, JSValueConst val,
+             JS_MarkValue(rt, rd->resolving_funcs[0], mark_func);
+             JS_MarkValue(rt, rd->resolving_funcs[1], mark_func);
+             JS_MarkValue(rt, rd->handler, mark_func);
++            JS_MarkValue(rt, rd->owner, mark_func);
+         }
+     }
+     JS_MarkValue(rt, s->promise_result, mark_func);
+@@ -57378,6 +57413,7 @@ static __exception int perform_promise_then(JSContext *ctx,
+         if (!JS_IsFunction(ctx, handler))
+             handler = JS_UNDEFINED;
+         rd->handler = js_dup(handler);
++        rd->owner = js_dup(ctx->rt->job_owner);
+         rd_array[i] = rd;
+     }
+ 
+diff --git a/quickjs.h b/quickjs.h
+index 30eeba5..6aaeee5 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1358,6 +1358,15 @@ JS_EXTERN bool JS_IsJobPending(JSRuntime *rt);
+ JS_EXTERN JSContext *JS_GetPendingJobContext(JSRuntime *rt);
+ JS_EXTERN int JS_ExecutePendingJob(JSRuntime *rt, JSContext **pctx);
+ 
++/* Whose code runs, a value the embedder sets and the engine never reads. A
++   promise reaction or an 'await' keeps the owner current when it was
++   registered, and the job it queues has that owner, whoever settles the
++   promise; any other job has the owner current when it was queued. Running
++   a job does not change the current owner. JS_SetJobOwner takes 'owner'. */
++JS_EXTERN void JS_SetJobOwner(JSRuntime *rt, JSValue owner);
++JS_EXTERN JSValueConst JS_GetJobOwner(JSRuntime *rt);
++JS_EXTERN JSValueConst JS_GetPendingJobOwner(JSRuntime *rt);
++
+ /* Structure to retrieve (de)serialized SharedArrayBuffer objects. */
+ typedef struct JSSABTab {
+     uint8_t **tab;

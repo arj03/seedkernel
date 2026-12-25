@@ -118,8 +118,8 @@ Native and Node:
 | Component | Size |
 |---|---|
 | **Host blob** (`build/host.skb`), which the native and Node loaders run | 1.65&nbsp;MiB |
-| of which the host script (`build/host.js`) | 233&nbsp;KiB |
-| of which `qjs.wasm`, the realm engine, built for speed | 783&nbsp;KiB |
+| of which the host script (`build/host.js`) | 235&nbsp;KiB |
+| of which `qjs.wasm`, the realm engine, built for speed | 785&nbsp;KiB |
 | of which `libsodium.wasm` | 278&nbsp;KiB |
 | of which `mldsa65.wasm` | 16&nbsp;KiB |
 | of which the transport bundle (`build/transport.skb`): its guest, `ws.wasm`, `mlkem768.wasm` (12 KiB) and `quic.wasm` (235 KiB) | 372&nbsp;KiB |
@@ -129,8 +129,8 @@ Browser:
 
 | Component | Size |
 |---|---|
-| **Web host blob** (`build/host-web.skb`): no script, since a page imports the host, and a 109 KiB transport without the UDP paths or `quic.wasm` | 1.16&nbsp;MiB |
-| Host modules a page imports beside it, minified (`build-min`) | ~149&nbsp;KiB |
+| **Web host blob** (`build/host-web.skb`): no script, since a page imports the host, and a 110 KiB transport without the UDP paths or `quic.wasm` | 1.17&nbsp;MiB |
+| Host modules a page imports beside it, minified (`build-min`) | ~150&nbsp;KiB |
 | **Total browser deployment** | **~1.31&nbsp;MiB**<br>**(~520&nbsp;KiB&nbsp;gzipped)** |
 
 ## One implementation, three targets
@@ -139,11 +139,11 @@ All three targets share bundle admission, policy and routing, and a networked no
 
 | Code | What | LOC |
 | --- | --- | --- |
-| **Shared** (all three targets) | bundle format and admission, resource limits, the module ABI, the host blob, the guest seam and realm queue, node assembly and claim routing, guest realms, the host's crypto, the host's side of the platform ABI, the host services (`identity`, `timer`, `fs`, `link`), the CLI and its control endpoint (Node and native) | 3,762&nbsp;TS |
+| **Shared** (all three targets) | bundle format and admission, resource limits, the module ABI, the host blob, the guest seam and realm queue, node assembly and claim routing, guest realms, the host's crypto, the host's side of the platform ABI, the host services (`identity`, `timer`, `fs`, `link`), the CLI and its control endpoint (Node and native) | 3,793&nbsp;TS |
 | **JS** (browser + Node) | the Node platform and loader, the browser platform, the WebAssembly engine table, sockets, the `fs` backend, worker-backed modules, entry points | 1,156&nbsp;TS |
 | **Native** (Go) | the loader: QuickJS embedding, the event loop, the engine table over wazero, raw net, fs and UDP | 1,866&nbsp;Go |
 
-The transport bundle sits outside these totals: 3,122 lines of `transport/src/*.js` plus its private modules `ws.wasm`, `mlkem768.wasm` and `quic.wasm` (ngtcp2).
+The transport bundle sits outside these totals: 3,141 lines of `transport/src/*.js` plus its private modules `ws.wasm`, `mlkem768.wasm` and `quic.wasm` (ngtcp2).
 
 ## Download
 

@@ -285,6 +285,11 @@ console.log("\n§4.3 — the guest realm has an execution budget");
   });
   ok(initProbe.status === 0 && !initProbe.error,
     `top-level guest code is interrupted during realm construction (${initProbe.error?.message ?? initProbe.stderr.trim()})`);
+  const caughtProbe = spawnSync(process.execPath, [join(root, "tests/fixtures/guest-caught-interrupt.mjs")], {
+    timeout: 5000, encoding: "utf8",
+  });
+  ok(caughtProbe.status === 0 && !caughtProbe.error,
+    `a guest that turns its interrupt into a rejection is stopped all the same (${caughtProbe.error?.message ?? caughtProbe.stderr.trim()})`);
   const getterProbe = spawnSync(process.execPath, [join(root, "tests/fixtures/guest-entry-getters.mjs")], {
     timeout: 3000, encoding: "utf8",
   });
@@ -588,7 +593,7 @@ console.log("\n§12.3 — active-call and realm-entry owners have complete lifec
   const queued = serializeCalls(queuedDeadlines, (payload, ms, clock, answer) => {
     seen.push(payload);
     gates.push(() => answer.resolve(payload));
-    return { cancel: (reason) => answer.reject(reason) };
+    return { cancel: () => {} };
   }, () => closed ? new Error("closed") : null, 500);
   const one = Uint8Array.of(1);
   const firstInvocation = queued(one);

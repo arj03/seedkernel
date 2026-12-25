@@ -25,8 +25,8 @@ export interface Answer {
  *  realm when its synchronous part ended and answers later under the same deadline. */
 export interface Invocation {
   deferred?: boolean;
-  /** The deadline passed: drop settlement state and reject the answer with `reason`. */
-  cancel(reason: Error): void;
+  /** The deadline passed and the caller has been told: nobody awaits the answer. */
+  cancel(): void;
 }
 
 /** The clock for one causally related tree of work. A wake creates one, and it follows
@@ -231,9 +231,8 @@ export function serializeCalls(
   };
   // Shared by every entry, so admission allocates only the record. `this` is the entry.
   function expire(this: Entry): void {
-    const err = new Error(LATE);
-    finish(this, false, err);
-    this.invocation?.cancel(err);
+    finish(this, false, new Error(LATE));
+    this.invocation?.cancel();
     release(this);
   }
   function resolve(this: Entry, value: Uint8Array): void {

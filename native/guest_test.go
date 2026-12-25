@@ -806,6 +806,58 @@ func TestGuestRealmDeferredKeepsItsDeadline(t *testing.T) {
 	}
 }
 
+// A promise one invocation settles resumes the others that await it inside that entry, each
+// under its own deadline (§12.3), and an interrupt fails only the one whose time ran out.
+// realm-guest.test.mjs (testWaiterKeepsItsOwnClock) runs the same scenario on the JS targets.
+func TestGuestRealmWaiterKeepsItsOwnClock(t *testing.T) {
+	guestSeamRealm(t)
+	// `park` waits until the harness settles it by tag; `remaining` records the remainder
+	// the realm handed it.
+	if _, err := qc.Eval("parking-seam.js", `
+		globalThis.__parked = new Map();
+		globalThis.__remaining = new Map();
+		globalThis.__guestSeam = (name, tag, budget) => {
+		  if (name === "remaining") {
+		    __remaining.set(tag[0], budget.remainingMs);
+		    return Promise.resolve(tag);
+		  }
+		  return new Promise((resolve) => __parked.set(tag[0], resolve));
+		};
+	`); err != nil {
+		t.Fatal("build seam:", err)
+	}
+	// 1 opens the gate the others wait at; 2 goes on from there, 3 spins, and 4 only parks.
+	newTestRealmBudget(t, "{}", `
+		let open;
+		const gate = new Promise((r) => { open = r; });
+		async function onHost(tag) {
+		  globalThis.__deferred = true;
+		  if (tag[0] === 1 || tag[0] === 4) await host.call("park", tag);
+		  if (tag[0] === 1) open(); else if (tag[0] !== 4) await gate;
+		  if (tag[0] === 2) await host.call("remaining", tag);
+		  if (tag[0] === 3) for (;;) {}
+		  return tag;
+		}
+	`, 5000)
+	defer func() { _, _ = qc.Eval("dispose.js", `__realm.dispose()`) }()
+
+	if _, err := callRealm(`(async () => {
+		const outcome = (n, ms) => __realm.call(Uint8Array.of(n), ms).then(() => "answered", (e) => e.message);
+		const [settler, waiter, spinner, bystander] = [outcome(1, 1000), outcome(2), outcome(3, 300), outcome(4)];
+		while (__parked.size < 2) await new Promise((r) => setTimeout(r, 0));
+		__parked.get(1)(new Uint8Array());
+		if (!/deadline/.test(await spinner)) throw new Error("the spin was not interrupted");
+		__parked.get(4)(new Uint8Array());
+		const others = [await settler, await waiter, await bystander].join();
+		if (others !== "answered,answered,answered") throw new Error("the interrupt failed another invocation: " + others);
+		if (!(__remaining.get(2) > 1000))
+		  throw new Error("the waiter ran on the settler's clock: " + __remaining.get(2) + " ms left");
+		return new Uint8Array();
+	})`, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // An ownTurns realm resumes a host call that outlived its answered invocation as a new turn
 // (§12.3): under the realm's own ceiling, not that invocation's spent clock.
 // realm-guest.test.mjs (testOwnTurnsResumeAsNewTurns) runs the same scenario on the JS

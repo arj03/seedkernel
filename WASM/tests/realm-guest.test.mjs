@@ -1152,6 +1152,108 @@ async function testDeferredKeepsItsDeadline() {
   console.log("  OK\n");
 }
 
+// ─── Test: a promise of the guest's own resumes its waiter on the waiter's clock ────
+//
+// A promise one invocation settles resumes whichever others await it, inside that entry.
+// Each runs under its own deadline there too (§12.3), and an interrupt fails only the one
+// whose time ran out. native/guest_test.go checks cases 1 and 2 on the native realm.
+async function testWaiterKeepsItsOwnClock() {
+  console.log("Test: code waiting on another invocation's promise runs on its own clock (§12.3)");
+
+  // Invocation 1 parks and then opens the gate, 3 only parks, and any other waits at the
+  // gate and goes on with `then`. `remaining` records the remainder it was handed.
+  const gated = async (then) => {
+    const parked = new Map();
+    const remaining = new Map();
+    const realm = await hostRealm({
+      source: `let open;
+      const gate = new Promise((r) => { open = r; });
+      async function onHost(tag) {
+        globalThis.__deferred = true;
+        if (tag[0] === 1 || tag[0] === 3) await host.call("park", tag);
+        if (tag[0] === 1) open();
+        if (tag[0] === 2) { await gate; ${then} }
+        return tag;
+      }`,
+      hostCall: (name, tag, budget) => {
+        if (name === "remaining") { remaining.set(tag[0], budget.remainingMs); return tag; }
+        return new Promise((resolve) => parked.set(tag[0], resolve));
+      },
+      deadlineMs: 5000,
+    });
+    const call = (n, ms) => realm.call(Uint8Array.of(n), ms).then(() => "answered", (err) => err.message);
+    return { realm, call, remaining, settle: async (n) => {
+      while (!parked.has(n)) await sleep(0);
+      parked.get(n)(EMPTY);
+    } };
+  };
+
+  // 1. The waiter has its own remainder, not what is left of the one that settles.
+  {
+    const { realm, call, remaining, settle } = await gated(`await host.call("remaining", tag);`);
+    const [settler, waiter] = [call(1, 1000), call(2)];
+    await settle(1);
+    assertEqual([await settler, await waiter], ["answered", "answered"], "both are answered");
+    assert(remaining.get(2) > 1000, `the waiter kept its own 5 s, not the settler's 1 s (${remaining.get(2)} ms left)`);
+    realm.dispose();
+  }
+
+  // 2. A waiter that overruns is stopped at its own deadline, and fails alone.
+  {
+    const { realm, call, settle } = await gated("for (;;) {}");
+    const [settler, waiter, bystander] = [call(1), call(2, 300), call(3)];
+    const start = performance.now();
+    await settle(1);
+    assert(/deadline/.test(await waiter), "the waiter's spin is interrupted");
+    assert(performance.now() - start < 2000, "at its own 300 ms, not the settler's 5 s");
+    await settle(3);
+    assertEqual([await settler, await bystander], ["answered", "answered"], "and nobody else fails with it");
+    realm.dispose();
+  }
+
+  // 3. One whose time ran out at the gate makes no host call on the settler's clock.
+  {
+    const { realm, call, remaining, settle } = await gated(`await host.call("remaining", tag);`);
+    const [settler, waiter] = [call(1), call(2, 50)];
+    assert(/deadline/.test(await waiter), "the waiter times out at the gate");
+    await settle(1);
+    assertEqual(await settler, "answered", "the settler is answered");
+    assert(!remaining.has(2), "and the waiter's code went no further");
+    realm.dispose();
+  }
+
+  // 4. In an `ownTurns` realm, work an answered invocation left at a promise goes on as a
+  //    new turn, not on what is left of the invocation that settles it.
+  {
+    let release, left;
+    const realm = await hostRealm({
+      source: `let open;
+      const gate = new Promise((r) => { open = r; });
+      async function onHost(tag) {
+        if (tag[0] === 1) { gate.then(() => host.call("remaining", tag)); return tag; }
+        await host.call("park", tag);
+        open();
+        return tag;
+      }`,
+      hostCall: (name, tag, budget) => {
+        if (name === "remaining") { left = budget.remainingMs; return tag; }
+        return new Promise((resolve) => { release = resolve; });
+      },
+      deadlineMs: 1000,
+      ownTurns: true,
+    });
+    await realm.call(Uint8Array.of(1));
+    const settler = realm.call(Uint8Array.of(2));
+    await sleep(500);
+    release(EMPTY);
+    await settler;
+    assert(left > 800, `the work left behind had a turn of its own (${left} ms left)`);
+    realm.dispose();
+  }
+
+  console.log("  OK\n");
+}
+
 // ─── Test: running out of memory reaches a waiting caller ───────────────────────────
 //
 // Guest code can't catch the engine's out-of-memory error, and an async function that dies
@@ -1423,6 +1525,7 @@ await testModuleCallChargedToGuestBudget();
 await testPreviousAbiRefused();
 await testSafeRealmConcurrency();
 await testDeferredKeepsItsDeadline();
+await testWaiterKeepsItsOwnClock();
 await testOutOfMemoryFailsTheWaiter();
 await testAnswerPastTheHeapRejects();
 await testHostEventsNeverExpireInTheQueue();

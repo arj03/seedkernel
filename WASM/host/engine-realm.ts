@@ -58,14 +58,16 @@ export type Engine = (wasm: Uint8Array, imports: EngineImports) => EngineInstanc
 
 /** How a `realm.hostCall` answer is packed: `(len << 2) | kind` (realm.c). */
 const PARKED = 0, ANSWERED = 1, REFUSED = 3;
-/** An R_* entry whose deadline fired (realm.c). */
-const INTERRUPTED = -1;
+/** An R_* entry's result (realm.c): its deadline fired, or else these bits, the guest
+ *  deferred its answer and jobs of another turn wait. Any lower is another failure. */
+const INTERRUPTED = -1, FAILED = -2, DEFERRED = 1, OTHERS = 2;
 /** From this size, bytes for the guest are written into the buffer it receives them in
  *  (realm.c `R_Arg`): one more call into the realm, one copy fewer. */
 const HAND_OVER_BYTES = 16 * 1024;
 
-/** One invocation's execution record. Each host call keeps the record it was made under
- *  and resumes on it, since a deferred invocation outlives its entry (§12.3). */
+/** One invocation's execution record. Its code runs on it wherever it resumes, since a
+ *  deferred invocation outlives its entry (§12.3): a host call keeps the record it was made
+ *  under, and what waits on a promise of the guest's own is found by its id (`run`). */
 interface InvocationBudget extends Spend {
   /** Its key in `invocations`; 0 for an entry nobody awaits. */
   id: number;
@@ -73,7 +75,7 @@ interface InvocationBudget extends Spend {
   wallDeadline: number;
   /** The clock of the self-initiated work it belongs to, if any. */
   causalClock?: CausalClock;
-  /** Who awaits this invocation's answer. */
+  /** Who awaits this invocation's answer; nobody any more once the caller's time is up. */
   answer?: Answer;
   /** The guest answered it itself, rather than its deadline or a failure settling it, or
    *  it is a new turn after such an answer. */
@@ -88,18 +90,19 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
     const hostCalls = createDeadlineQueue(), entries = createDeadlineQueue();
     let alive = true;
 
-    // Callers awaiting an invocation's answer (§12.3), by invocation id. Removed on
-    // settlement, so a late report finds nothing.
+    // Invocations the guest has yet to answer (§12.3), by id. Removed once it does or their
+    // time is up, so a late report finds nothing.
     const invocations = new Map<number, InvocationBudget>();
     let invocationSeq = 0;
-    /** Fail an invocation while its answer is pending, answering whether it was. */
+    /** End an invocation the guest has not answered, answering whether anyone awaited it. */
     const fail = (invocation: InvocationBudget, err: Error): boolean => {
-      if (!invocations.delete(invocation.id)) return false;
-      invocation.answer?.reject(err);
+      const { answer } = invocation;
+      if (!invocations.delete(invocation.id) || !answer) return false;
+      answer.reject(err);
       return true;
     };
     // An invocation ends one of two ways: the guest answers it (here, its only path), or
-    // the host settles it (`fail`, `discard`). Only the first marks it answered.
+    // its time is up or the realm fails (`fail`). Only the first marks it answered.
     const guestAnswer = (id: number): Answer | undefined => {
       const invocation = invocations.get(id);
       if (!invocation) return undefined;
@@ -114,8 +117,7 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
 
     // The invocation whose code holds the thread, or last did.
     let active: InvocationBudget;
-    // `deadlineMs` is positive or Infinity: the queue expires an entry before invoking it
-    // with what is left, and every other caller passes the realm's validated ceiling.
+    // `deadlineMs` is what is left, Infinity for no end, or 0 for code whose time is up.
     const create = (deadlineMs = configuredMs, causalClock?: CausalClock, answered = false): InvocationBudget => ({
       id: 0,
       budgetMs: Math.min(configuredMs, deadlineMs),
@@ -128,6 +130,7 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
     // ── the instance ─────────────────────────────────────────────────────────
     let inst!: EngineInstance;
     let R_Buf!: EngineExport, R_Arg!: EngineExport, R_Invoke!: EngineExport, R_Settle!: EngineExport;
+    let R_Next!: EngineExport, R_Resume!: EngineExport;
     // The exchange buffer's address, and the most this side has grown it to. It moves only
     // when it grows, and realm.c passes the address with every import that grew it.
     let bufPtr = 0;
@@ -171,25 +174,69 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
       return len;
     };
 
-    // One entry into the realm under `budget`'s clock. realm.c arms the engine's interrupt
-    // for what is left, so an overrun fails the invocation, not the realm.
+    // One entry into the realm under `budget`'s clock, answering realm.c's result. realm.c
+    // arms the engine's interrupt for what is left, so an overrun fails the invocation, not
+    // the realm.
     const enter = (budget: InvocationBudget, entry: (deadlineNs: number) => number): number => {
       active = budget;
       const start = monotonicMs();
       const left = Math.min(budget.budgetMs - budget.consumedMs, budget.wallDeadline - start);
-      let r: number;
       entered++;
       try {
-        r = entry(left === Infinity ? 0 : Math.max(1, Math.floor(left * 1e6)));
+        return entry(left === Infinity ? 0 : Math.max(1, Math.floor(left * 1e6)));
       } finally {
         entered--;
         const elapsed = monotonicMs() - start;
         budget.consumedMs += elapsed;
         budget.causalClock?.charge(elapsed);
       }
-      if (r >= 0) return r;
-      if (r === INTERRUPTED) throw new Error(`guest realm: invocation deadline of ${budget.budgetMs}ms exceeded`);
-      throw new Error(dec.decode(inst.read(bufPtr, -2 - r)));
+    };
+    /** Why the entry that answered `r`, a negative, failed. */
+    const failure = (budget: InvocationBudget, r: number): Error => new Error(r === INTERRUPTED
+      ? `guest realm: invocation deadline of ${budget.budgetMs}ms exceeded`
+      : dec.decode(inst.read(bufPtr, -2 - r)));
+
+    /** One entry, answering its result. A negative one has failed what it must: guest code
+     *  can catch neither an interrupt nor the engine's out-of-memory error, so nothing in the
+     *  realm will settle what awaited the code that died. */
+    const attempt = (budget: InvocationBudget, entry: (deadlineNs: number) => number): number => {
+      let r = FAILED;
+      let err: Error;
+      try {
+        r = enter(budget, entry);
+        if (r >= 0) return r;
+        err = failure(budget, r);
+      } catch (thrown) {
+        err = thrown instanceof Error ? thrown : new Error(String(thrown));
+      }
+      // An interrupt ends the one invocation whose time ran out: another that awaits its
+      // work has a deadline too. Out of memory strikes whoever allocates next, so when that
+      // one is answered already (a prefetch), it fails the ones still open.
+      if (!fail(budget, err) && r !== INTERRUPTED) failAll(err);
+      return r;
+    };
+
+    /** Enter under `budget`, then under each other turn whose jobs that left waiting: a
+     *  promise one invocation settles resumes whoever awaits it, and that code runs on its own
+     *  clock (§12.3). Answers the first entry's result. */
+    const run = (budget: InvocationBudget, entry: (deadlineNs: number) => number): number => {
+      const first = attempt(budget, entry);
+      // What answered invocations left behind in an `ownTurns` realm, on one new turn, so
+      // no two of them can renew each other's.
+      let turn: InvocationBudget | undefined;
+      let r = first;
+      while (alive && (r < 0 || (r & OTHERS) !== 0)) {
+        const id = R_Next();
+        if (id < 0) break;
+        // One not found ran out of time unanswered. Its code gets a last few steps, to let go
+        // of what it holds, and no host call.
+        const next = id === 0 ? turn ??= create(configuredMs, active.causalClock, true)
+          : invocations.get(id) ?? create(0);
+        r = attempt(next, R_Resume);
+        // That turn is over, and the rest of its jobs are the next entry's.
+        if (r < 0 && next === turn) break;
+      }
+      return first;
     };
 
     // Settle a parked host.call and run its continuation on the invocation that made the
@@ -200,20 +247,14 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
     const settle = (callId: number, bytes: Uint8Array | null, error: unknown, made: InvocationBudget): void => {
       if (!alive) return;
       const under = opts.ownTurns && made.answered ? create(configuredMs, made.causalClock, true) : made;
-      try {
+      run(under, (deadlineNs) => {
         let len = 0;
         // An answer the heap has no room for fails the call: left parked, it would hold
         // what waits on it, and the memory that keeps, for good.
         try { if (bytes) len = stage(bytes, true); } catch (err) { bytes = null; error = err; }
         if (!bytes) len = stage(enc.encode(errMessage(error)));
-        enter(under, (deadlineNs) => R_Settle(callId, bytes ? 1 : 0, len, deadlineNs));
-      } catch (err) {
-        // Interrupted or out of memory while resuming: guest code can't catch either, so
-        // nothing in the realm will settle what awaited this. The invocation that made the
-        // call may be answered already (a prefetch), which leaves the ones still open.
-        const failure = err instanceof Error ? err : new Error(String(err));
-        if (!fail(under, failure)) failAll(failure);
-      }
+        return R_Settle(callId, bytes ? 1 : 0, len, deadlineNs);
+      });
     };
 
     const imports: EngineImports = {
@@ -294,16 +335,22 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
       R_Arg = guarded("R_Arg");
       R_Invoke = guarded("R_Invoke");
       R_Settle = guarded("R_Settle");
+      R_Next = guarded("R_Next");
+      R_Resume = guarded("R_Resume");
       const R_Eval = guarded("R_Eval");
-      if (guarded("R_Init")(opts.memoryLimitBytes ?? DEFAULT_REALM_MEMORY_BYTES,
-        DEFAULT_MAX_OUTSTANDING_HOST_CALLS, DEFAULT_MAX_OUTSTANDING_HOST_CALL_BYTES) !== 0) {
+      if (guarded("R_Init")(opts.memoryLimitBytes ?? DEFAULT_REALM_MEMORY_BYTES, DEFAULT_MAX_OUTSTANDING_HOST_CALLS,
+        DEFAULT_MAX_OUTSTANDING_HOST_CALL_BYTES, opts.ownTurns ? 1 : 0) !== 0) {
         throw new Error("guest: the engine could not create a realm");
       }
-      const preamble = stage(enc.encode(guestPreamble()));
-      enter(create(Infinity), () => R_Eval(preamble, 1, 0));
       // Top level runs on a fresh budget too, or `for (;;) {}` would wedge the install.
-      const len = stage(enc.encode(opts.source));
-      enter(create(), (deadlineNs) => R_Eval(len, 0, deadlineNs));
+      const evaluate = (source: string, preamble: number): void => {
+        const len = stage(enc.encode(source));
+        const budget = create();
+        const r = enter(budget, (deadlineNs) => R_Eval(len, preamble, preamble ? 0 : deadlineNs));
+        if (r < 0) throw failure(budget, r);
+      };
+      evaluate(guestPreamble(), 1);
+      evaluate(opts.source, 0);
     } catch (err) {
       discard();
       throw err;
@@ -313,22 +360,22 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
      *  queue needs the `Invocation` when the synchronous part ends, before the answer exists. */
     const invoke = (payload: Parts, deadlineMs: number, causalClock: CausalClock | undefined,
       answer: Answer): Invocation => {
-      // Kept through every host-call settlement; a later entry gets its own.
       const budget = create(deadlineMs, causalClock);
-      const id = budget.id = ++invocationSeq;
+      // A u32 and not 0 (realm.c).
+      const id = budget.id = invocationSeq = (invocationSeq + 1) >>> 0 || 1;
       budget.answer = answer;
       invocations.set(id, budget);
-      let deferred = false;
-      try {
-        const len = stage(payload, true);
-        // Runs the entrypoint to its first await and drains the continuations it queued.
-        deferred = enter(budget, (deadlineNs) => R_Invoke(id, len, deadlineNs)) === 1;
-      } catch (err) {
-        // Interrupt or engine fault: nothing inside will report. An answer already
-        // reported stands.
-        fail(budget, err instanceof Error ? err : new Error(String(err)));
-      }
-      return { deferred, cancel: (reason) => { fail(budget, reason); } };
+      // Runs the entrypoint to its first await and drains the continuations it queued.
+      const r = run(budget, (deadlineNs) => R_Invoke(id, stage(payload, true), deadlineNs));
+      return {
+        deferred: r > 0 && (r & DEFERRED) !== 0,
+        // The caller has been told. Its turn may have time left (`ownTurns`), and keeps it.
+        cancel: () => {
+          budget.answer = undefined;
+          if (budget.wallDeadline === Infinity) return;
+          hostCalls.add({ at: budget.wallDeadline, expire: () => { invocations.delete(id); } });
+        },
+      };
     };
 
     return {
