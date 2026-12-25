@@ -4,6 +4,7 @@
 import { DEFAULT_GUEST_DEADLINE_MS, DEFAULT_SCRATCH_SIZE } from "./wasm-limits.js";
 import { MODULE_FAILED, moduleSet, type ModuleResult, type PureModuleLoader, type PureModules } from "./bundle.js";
 import { moduleShims, scratchModule } from "./pure-module.js";
+import { monotonicMs } from "./realm-queue.js";
 import { errMessage } from "./util.js";
 
 // ─── module routing ─────────────────────────────────────────────────────
@@ -311,24 +312,26 @@ export class ModuleTable implements PureModuleLoader {
     // The payload is borrowed (guest-seam.ts `borrows`), so it is copied now, into the
     // buffer the worker will be given.
     const input = new Uint8Array(payload).buffer;
-    const bound = deadlineMs ?? this.deadlineMs;
+    const due = monotonicMs() + (deadlineMs ?? this.deadlineMs);
     // Payload bytes are accounted by the realm's `ActiveHostCalls` ledger under the
     // enclosing `host.call` (§12.3). Execution is accounted here: one in-flight call per
     // module, so a spinning module burns one core for one bound.
-    const started = w.tail.then(() => this.call(w, input, bound));
+    const started = w.tail.then(() => this.call(w, input, due));
     w.tail = started.catch(() => {});
     return started;
   }
 
-  /** Run one call on a module's worker, under `bound`. Never rejects: a dead worker, a
-   *  failed reload and a deadline kill all give the same empty answer a trap does. */
-  private async call(w: WasmModuleRef, input: ArrayBuffer, bound: number): Promise<ModuleResult> {
+  /** Run one call on a module's worker, until `due`. Never rejects: a dead worker, a
+   *  failed reload and a deadline kill all give the same empty answer a trap does, and so
+   *  does a call that was still waiting at `due`, which has nobody left to run for. */
+  private async call(w: WasmModuleRef, input: ArrayBuffer, due: number): Promise<ModuleResult> {
     // After a kill or crash there is no worker, so load a fresh instance with clean state.
     // Calls chain on `tail`, so this is the only load in flight. After a failed one this call
     // answers empty and the next one retries.
     if (!w.worker && !w.dead) await this.load(w).catch(() => {});
-    if (!w.worker) return MODULE_FAILED;
-    const m = await this.exchange(w, bound, { type: "call", payload: input }, [input]);
+    const left = due - monotonicMs();
+    if (!w.worker || left <= 0) return MODULE_FAILED;
+    const m = await this.exchange(w, left, { type: "call", payload: input }, [input]);
     return m.type === "result" ? { bytes: m.bytes && new Uint8Array(m.bytes), ms: m.ms } : MODULE_FAILED;
   }
 

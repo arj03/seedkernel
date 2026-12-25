@@ -647,7 +647,11 @@ class Link {
     this.lastStep = undefined;
     const midway = this.framer.partial;
     const ok = this.framer.push(bytes, this.deliver);
-    if (midway || this.framer.partial) this.arrivedAt = now();
+    if (midway || this.framer.partial) {
+      // As good as hearing a whole one, which may take longer than the keepalive waits.
+      this.arrivedAt = this.heardAt = this.lastSeen = now();
+      this.lastLook = null;
+    }
     if (ok === true) return this.lastStep;
     if (ok === false) { this.refuse(); return; }
     return ok.then((good) => (good ? this.lastStep : this.refuse()));

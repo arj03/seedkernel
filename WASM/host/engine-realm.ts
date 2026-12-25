@@ -221,17 +221,18 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
      *  clock (§12.3). Answers the first entry's result. */
     const run = (budget: InvocationBudget, entry: (deadlineNs: number) => number): number => {
       const first = attempt(budget, entry);
-      // What answered invocations left behind in an `ownTurns` realm, on one new turn, so
-      // no two of them can renew each other's.
+      // What ended invocations left behind in an `ownTurns` realm, on one new turn, so no
+      // two of them can renew each other's.
       let turn: InvocationBudget | undefined;
       let r = first;
       while (alive && (r < 0 || (r & OTHERS) !== 0)) {
         const id = R_Next();
         if (id < 0) break;
         // One not found ran out of time unanswered. Its code gets a last few steps, to let go
-        // of what it holds, and no host call.
-        const next = id === 0 ? turn ??= create(configuredMs, active.causalClock, true)
-          : invocations.get(id) ?? create(0);
+        // of what it holds, and no host call. In an `ownTurns` realm it goes on as an answered
+        // one's does: every caller shares that work, a dial, say.
+        const next = invocations.get(id)
+          ?? (opts.ownTurns ? turn ??= create(configuredMs, active.causalClock, true) : create(0));
         r = attempt(next, R_Resume);
         // That turn is over, and the rest of its jobs are the next entry's.
         if (r < 0 && next === turn) break;

@@ -219,7 +219,7 @@ Execution time is the operator's because module memory is a property of the code
 
 The deadline is one and only shrinks because a deadline that a callee could renew bounds nothing, since each hop would restart the clock. On a wall clock a step backwards would expire every live deadline at once and a step forwards would extend them all, so every reading is monotonic.
 
-The link occupant runs on its own clock because it writes streams every caller shares, and a turn cut off halfway through a record leaves a hole in one. So a caller's remainder bounds the caller's wait and its time in the queue, but the occupant runs each invocation on its own ceiling, and work it carries on after answering one, such as the reply to a `link/deliver` answer, resumes as a new turn. Until it answers, an invocation stays bound by its own deadline.
+The link occupant runs on its own clock because it writes streams every caller shares, and a turn cut off halfway through a record leaves a hole in one. So a caller's remainder bounds the caller's wait and its time in the queue, but the occupant runs each invocation on its own ceiling, and work it carries on after answering one, such as the reply to a `link/deliver` answer, resumes as a new turn. Until it answers, an invocation stays bound by its own deadline, save that work it left waiting at a promise when its time ran out goes on as a new turn too, since other callers may be waiting for the same work, such as a dial.
 
 A realm gets one wake because one armed wake with a fixed body needs no timer table, no ids and no payload accounting in the host. The guest keeps its own deadline table in its own heap, which the heap cap already bounds, and reads its clock to find what is due.
 

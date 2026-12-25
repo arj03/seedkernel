@@ -884,7 +884,7 @@ async function testModuleCallBound() {
   const t1 = Date.now();
   const [a, b] = await Promise.all([
     host2.callModule(spinKey, "spin", new Uint8Array([1]), 80),
-    host2.callModule(spinKey, "spin", new Uint8Array([1]), 80),
+    host2.callModule(spinKey, "spin", new Uint8Array([1]), 160),
   ]);
   const serial = Date.now() - t1;
   assert(a === null && b === null,
@@ -894,6 +894,12 @@ async function testModuleCallBound() {
   // worker the second spin ran on, and the next call loads another.
   const after = await host2.callModule(spinKey, "spin", new Uint8Array([0, 3]), 1000);
   assertEqual([...after], [0, 3], "the module answers on a fresh worker after two kills");
+  // Calls whose callers gave up while they waited are not run ahead of one still awaited.
+  for (let i = 0; i < 4; i++) void host2.callModule(spinKey, "spin", new Uint8Array([1]), 300);
+  await sleep(320);
+  const t2 = Date.now();
+  await host2.callModule(spinKey, "spin", new Uint8Array([0, 4]), 5000);
+  assert(Date.now() - t2 < 250, `a live call does not wait out the dead ones (${Date.now() - t2}ms)`);
   host2.removeApp(spinKey);
 
   // An unbounded call is an explicit operator opt-out: Infinity disables the bound, and
@@ -1222,31 +1228,43 @@ async function testWaiterKeepsItsOwnClock() {
     realm.dispose();
   }
 
-  // 4. In an `ownTurns` realm, work an answered invocation left at a promise goes on as a
-  //    new turn, not on what is left of the invocation that settles it.
+  // 4. In an `ownTurns` realm, work an ended invocation left at a promise goes on as a new
+  //    turn: whether it was answered, not on what is left of the one that settles it (1), or
+  //    ran out of time, as another may be waiting for the same work (3).
   {
     let release, left;
     const realm = await hostRealm({
       source: `let open;
       const gate = new Promise((r) => { open = r; });
+      let shared;
       async function onHost(tag) {
         if (tag[0] === 1) { gate.then(() => host.call("remaining", tag)); return tag; }
+        if (tag[0] >= 3) {
+          globalThis.__deferred = true;
+          return shared ??= gate.then(() => host.call("shared", tag));
+        }
         await host.call("park", tag);
         open();
         return tag;
       }`,
       hostCall: (name, tag, budget) => {
-        if (name === "remaining") { left = budget.remainingMs; return tag; }
+        if (name === "remaining") left = budget.remainingMs;
+        if (name !== "park") return tag;
         return new Promise((resolve) => { release = resolve; });
       },
       deadlineMs: 1000,
       ownTurns: true,
     });
-    await realm.call(Uint8Array.of(1));
-    const settler = realm.call(Uint8Array.of(2));
+    const outcome = (n) => realm.call(Uint8Array.of(n)).then(() => "answered", (err) => err.message);
+    await outcome(1);
+    const starter = outcome(3);
     await sleep(500);
+    const sharer = outcome(4), settler = outcome(2);
+    assert(/deadline/.test(await starter), "the one that started the shared work runs out of time");
+    await sleep(100);
     release(EMPTY);
     await settler;
+    assertEqual(await sharer, "answered", "the one that shares it is answered");
     assert(left > 800, `the work left behind had a turn of its own (${left} ms left)`);
     realm.dispose();
   }
