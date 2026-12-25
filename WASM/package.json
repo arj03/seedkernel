@@ -1,7 +1,7 @@
 {
   "name": "seedkernel-wasm",
-  "version": "0.5.0",
-  "hostVersion": 2,
+  "version": "0.5.1",
+  "hostVersion": 3,
   "private": true,
   "type": "module",
   "exports": {
