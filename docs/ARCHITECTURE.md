@@ -66,7 +66,7 @@ A slot is one projection of an installed bundle:
 claim → { verifiedBundle, realm, pureModules, fsScope }
 ```
 
-The realm is the only inbound entry. `pureModules` is a private name-to-instance map that only that realm's seam can reach. The fs scope and the signing scope derive host-side from the verified manifest's `app` label, or from the fixed link domain for the link occupant (§12.2); guest code chooses neither. A slot can own several claims, each pointing at the same value, and each claim has one active owner, so dispatch is always one `claim → slot` lookup (§12.10).
+The realm is the only inbound entry. `pureModules` is a private name-to-instance map that only that realm's seam can reach. The fs scope and the signing scope derive host-side from the verified manifest's `app` label, or from the fixed link domain for the *link occupant*, the slot holding `link`, normally the transport (§12.2); guest code chooses neither. A slot can own several claims, each pointing at the same value, and each claim has one active owner, so dispatch is always one `claim → slot` lookup (§12.10).
 
 The slot is the unit of lifecycle. An upgrade replaces the whole slot (§3.1): the realm, its timers, its scopes and every module go together, and a module the new manifest omits disappears with the old slot. `uninstall` and `revoke` remove the same unit. There is no single-module lifecycle, because a module's private state has no meaning apart from the guest that drives it.
 
