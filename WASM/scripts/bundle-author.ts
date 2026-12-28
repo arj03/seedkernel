@@ -164,12 +164,12 @@ export function authorBundle(sodium: ManifestCrypto, keys: HybridKeys, input: Un
   };
 }
 
-/** A guest's source without its comments, which nothing running reads: what `authorBundle`
- *  signs. TypeScript's parser finds them, so a `//` in a string, a template or a regular
- *  expression is never taken for one, and each is cut from the text as it stands, which is
- *  never reprinted. A comment alone on its lines takes them with it; one beside code takes
- *  the whitespace before it, and one that spans lines leaves the line break that semicolon
- *  insertion reads. */
+/** A script without its comments, which nothing running reads: what `authorBundle` signs as
+ *  a guest, and the host script (bundle-host.mjs). TypeScript's parser finds them, so a
+ *  `//` in a string, a template or a regular expression is never taken for one, and each is
+ *  cut from the text as it stands, which is never reprinted. A comment alone on its lines
+ *  takes them with it; one beside code takes the whitespace before it, and one that spans
+ *  lines leaves the line break that semicolon insertion reads. */
 export function stripComments(source: string): string {
   const parser = createRequire(import.meta.url)("typescript") as typeof ts;
   const src = source.replace(/\r\n?/g, "\n");
