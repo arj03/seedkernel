@@ -107,12 +107,21 @@ func TestCheckLocalPathNodePipe(t *testing.T) {
 		t.Fatal("a stale pipe file was kept")
 	}
 	other := filepath.Join(dir, "other.control")
-	if err := os.WriteFile(other, []byte("notes"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, listening := range []bool{false, true} {
-		if err := checkLocalPath(other, listening); err == nil {
-			t.Fatalf("a file that is no control socket was taken (listening %v)", listening)
+	const prefix = `\\.\pipe\seedkernel-`
+	for _, content := range []string{
+		"notes",
+		prefix + strings.Repeat("0", 31),
+		prefix + strings.Repeat("0", 33),
+		prefix + strings.Repeat("0", 15) + "g" + strings.Repeat("0", 16),
+		"x" + prefix + strings.Repeat("0", 32),
+	} {
+		if err := os.WriteFile(other, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, listening := range []bool{false, true} {
+			if err := checkLocalPath(other, listening); err == nil {
+				t.Fatalf("a file holding %q was taken for a control socket (listening %v)", content, listening)
+			}
 		}
 	}
 }

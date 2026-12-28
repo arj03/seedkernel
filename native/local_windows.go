@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"regexp"
 	"strings"
 )
 
@@ -18,8 +17,11 @@ func listenPrivate(path string) (net.Listener, error) {
 
 // Node on Windows has no Unix sockets, so its control "socket" is a file naming a named
 // pipe (host/platform-node.ts). That is a node this binary cannot reach, so it must never
-// read as nobody serving there.
-var nodePipe = regexp.MustCompile(`^\\\\\.\\pipe\\seedkernel-[0-9a-f]{32}$`)
+// read as nobody serving there. Matched by hand: regexp would add 5% to the binary.
+func isNodePipe(name string) bool {
+	id, ok := strings.CutPrefix(name, `\\.\pipe\seedkernel-`)
+	return ok && len(id) == 32 && strings.Trim(id, "0123456789abcdef") == ""
+}
 
 // checkLocalPath refuses a path holding a Node node's pipe file: always when connecting,
 // and when listening while that pipe still answers. A stale one is removed.
@@ -30,7 +32,7 @@ func checkLocalPath(path string, listening bool) error {
 	}
 	b, err := os.ReadFile(path)
 	name := strings.TrimSpace(string(b))
-	if err != nil || !nodePipe.MatchString(name) {
+	if err != nil || !isNodePipe(name) {
 		return fmt.Errorf("%s: not a control socket", path)
 	}
 	if !listening {
