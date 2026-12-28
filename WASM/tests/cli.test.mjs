@@ -264,6 +264,31 @@ for (const argv of [["--app", "probe"], ["--app", "probe", "--op", "x", "--bundl
     "--local-config is attached to the explicit bundle load as general JSON");
   ok(loadOpts?.replaces === "configured", "--replaces is attached to the explicit bundle load");
 }
+// Several bundles go in in the order named, and what else the command line says is the last's.
+{
+  const paths = ["one", "two", "three"].map((n) => join(work, n + ".skb"));
+  paths.forEach((p, i) => writeFileSync(p, new Uint8Array([i])));
+  const configPath = join(work, "last.json");
+  writeFileSync(configPath, JSON.stringify({ mode: "last" }));
+  const loads = [], ops = [];
+  const host = fakeHost(["--key", join(work, "several.key"), "--bundle", paths.join(","),
+    "--local-config", configPath, "--replaces", "app2", "--op", "ask"], {
+    shell: {
+      install: async (blob, opts) => {
+        loads.push([blob[0], opts.localConfig?.mode, opts.replaces]);
+        return { author: new Uint8Array(32), manifest: { app: "app" + blob[0], version: 1 },
+          invoke: async () => { ops.push(blob[0]); return new Uint8Array(0); } };
+      },
+    },
+  });
+  await runCli(host);
+  ok(JSON.stringify(loads) === JSON.stringify([[0, null, null], [1, null, null], [2, "last", "app2"]]),
+    "--bundle installs each in order, with --local-config and --replaces for the last");
+  ok(ops.join() === "2", "--op goes to the last bundle alone");
+  let msg = "";
+  try { await runCli(fakeHost(["--key", join(work, "several.key"), "--bundle", ","])); } catch (e) { msg = String(e.message); }
+  ok(msg === "--bundle names no file", "a --bundle that names no file is refused");
+}
 {
   const configPath = join(work, "orphan.json");
   writeFileSync(configPath, "{}");

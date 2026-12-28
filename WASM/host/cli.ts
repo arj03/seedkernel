@@ -184,9 +184,10 @@ export async function runCli(host: CliHost): Promise<CliResult> {
     return { serving: false, close: () => {} };
   }
   const keyPath = args.get("key") ?? DEFAULT_KEY;
-  const bundlePath = args.get("bundle");
+  const bundlePaths = list(args.get("bundle"));
+  if (args.has("bundle") && bundlePaths.length === 0) throw new Error("--bundle names no file");
   const op = args.get("op");
-  if (args.has("app") && (op === undefined || bundlePath !== undefined)) {
+  if (args.has("app") && (op === undefined || bundlePaths.length > 0)) {
     throw new Error("--app names the app an --op goes to on the node serving --dir, so it takes --op and no --bundle");
   }
   const opArg = op === undefined ? undefined : host.stdin();
@@ -206,7 +207,7 @@ export async function runCli(host: CliHost): Promise<CliResult> {
       throw new Error(`--op: a node already serves ${dir} and takes the op itself, reading no --${unread.join(", --")}: drop them, or stop that node`);
     }
   }
-  if (op !== undefined && bundlePath === undefined) {
+  if (op !== undefined && bundlePaths.length === 0) {
     throw new Error(`--op: no node is serving ${dir}, and without --bundle there is no app to boot`);
   }
   const policyPath = args.get("policy");
@@ -216,12 +217,12 @@ export async function runCli(host: CliHost): Promise<CliResult> {
     : dec.decode(mustRead(host, policyPath, "--policy"));
   const key = loadNodeKeys(host, keyPath);
   const contactSecretPath = args.get("contact-secret");
-  if (args.has("local-config") && bundlePath === undefined) {
+  if (args.has("local-config") && bundlePaths.length === 0) {
     throw new Error("--local-config requires --bundle so the configuration has one app scope");
   }
-  // The label --bundle takes over from another author (§12.5).
+  // The label the last --bundle takes over from another author (§12.5).
   const replaces = args.get("replaces");
-  if (replaces !== undefined && bundlePath === undefined) {
+  if (replaces !== undefined && bundlePaths.length === 0) {
     throw new Error("--replaces requires --bundle, the bundle that takes the label over");
   }
   // Transport-only flags on a node with no network would otherwise be silently ignored.
@@ -336,21 +337,25 @@ export async function runCli(host: CliHost): Promise<CliResult> {
       (gone.length ? ` (uninstalled ${gone.length} app(s): ${gone.join(", ")})` : " (no apps of its were loaded)"));
   }
 
-  // A signed bundle from disk, installed by the shell (§12.4, §12.10).
-  let loaded: AppHandle | undefined;
-  if (bundlePath !== undefined) {
+  // Signed bundles from disk, installed by the shell in the order named (§12.4, §12.10), so
+  // an app goes after those whose services it calls. The last is the one the command line is
+  // about: --local-config, --replaces and --op are its own.
+  const apps = new Map<string, AppHandle>();
+  for (const [i, path] of bundlePaths.entries()) {
+    const last = i === bundlePaths.length - 1;
+    let loaded: AppHandle;
     try {
-      // --local-config and --replaces belong to this load only.
-      loaded = await shell.install(mustRead(host, bundlePath, "--bundle"), { localConfig, replaces });
+      loaded = await shell.install(mustRead(host, path, "--bundle"), last ? { localConfig, replaces } : {});
     } catch (err) {
       // Fatal, so a driving script does not end up with a node silently missing its app.
       throw new Error("bundle: " + errMessage(err));
     }
+    apps.set(loaded.manifest.app, loaded);
     host.log("  bundle " + loadedLine(loaded));
 
     // A single op through this install's handle (§12.8): stdin is the argument, stdout the
     // response. The op name is framed by `writeOp` and not otherwise interpreted (§12.2).
-    if (op !== undefined) {
+    if (last && op !== undefined) {
       host.stdout(await loaded.invoke(writeOp(op, opArg!)));
     }
   }
@@ -359,13 +364,13 @@ export async function runCli(host: CliHost): Promise<CliResult> {
   // A node on a relay serves through it, listening or not.
   if (!net?.listening.some((l) => l.port > 0) && relay === undefined) return { serving: false, close };
   // Inbound requests already route to the loaded app by protocol id (§12.8, §12.10).
-  if (loaded !== undefined) {
+  if (apps.size > 0) {
     host.log("  serving the app's request side from the confined guest");
     if (host.local) {
-      const app = loaded;
+      const only = apps.size === 1 ? [...apps.values()][0] : undefined;
       // Without it the node still serves; only a later --op boots its own node.
       try {
-        const path = await serveControl({ dir, local: host.local, app: (name) => (name === "" || name === app.manifest.app ? app : undefined) });
+        const path = await serveControl({ dir, local: host.local, app: (name) => (name === "" ? only : apps.get(name)) });
         host.log(`  control ${path} (--op from this user reaches this node)`);
       } catch (err) { host.log(`  control unavailable: ${errMessage(err)}`); }
     }
