@@ -18,6 +18,12 @@ import (
 // TestMain lets a test run this binary's own main in a child process, the way an operator
 // runs it: the child gets its arguments as JSON in the environment.
 func TestMain(m *testing.M) {
+	// Started from WSL, a Windows binary gets no path in os.Args[0], which tests relaunch it by.
+	exe, err := os.Executable()
+	if err != nil {
+		panic(err)
+	}
+	os.Args[0] = exe
 	if args := os.Getenv("SEEDKERNEL_TEST_LOADER_ARGS"); args != "" {
 		var argv []string
 		if err := json.Unmarshal([]byte(args), &argv); err != nil {
