@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"strconv"
 	"testing"
 	"time"
@@ -82,18 +83,19 @@ func TestWsHandshakeHeadScansOnce(t *testing.T) {
 	wsHeadRealm(t)
 	// Best of three. The realm is shared and the machine moves work between cores, so the
 	// fastest run is the least disturbed, and a minimum suits an upper-bound assertion.
-	feed := func(chunk int) time.Duration {
-		best := time.Duration(0)
-		for i := 0; i < 3; i++ {
+	feed := func(chunk, heads int) time.Duration {
+		best := time.Duration(math.MaxInt64)
+		for range 3 {
 			start := time.Now()
-			wsHead(t, chunk)
-			if d := time.Since(start); best == 0 || d < best {
-				best = d
+			for range heads {
+				wsHead(t, chunk)
 			}
+			best = min(best, time.Since(start)/time.Duration(heads))
 		}
 		return best
 	}
-	whole, dribbled := feed(wsHeadWhole), feed(1)
+	// One whole head can fit inside a step of Windows' clock, so several are timed together.
+	whole, dribbled := feed(wsHeadWhole, 16), feed(1, 1)
 	if ratio := float64(dribbled) / float64(whole); ratio > wsHeadAmplificationBound {
 		t.Fatalf("an upgrade head costs %v whole and %v one byte at a time — %.0f×, past the %d× a scan that resumes allows. The head-end scan is being restarted per slice, which is n²/2 byte steps of the one realm every link shares, bought by a stranger with one upgrade head.",
 			whole, dribbled, ratio, wsHeadAmplificationBound)

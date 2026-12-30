@@ -394,8 +394,15 @@ func TestGuestRealmReportsCausalExecutionNotWait(t *testing.T) {
 		t.Fatal("build seam:", err)
 	}
 	newTestRealmBudget(t, "{}", `
+		// Longer than a step of the clock, which on Windows can pass 10 ms.
+		function burn() {
+		  const until = Date.now() + 20;
+		  while (Date.now() < until) {}
+		}
 		async function onHost() {
+		  burn();
 		  await host.call("pause", new Uint8Array());
+		  burn();
 		  return new Uint8Array([7]);
 		}
 	`, 1000)
@@ -419,8 +426,8 @@ func TestGuestRealmReportsCausalExecutionNotWait(t *testing.T) {
 		t.Fatalf("causal execution segments = %s, want initial entry + resumed continuation", got)
 	}
 	charged, err := strconv.ParseFloat(evalString(t, "String(__causalMs)"), 64)
-	if err != nil || charged <= 0 {
-		t.Fatalf("reported causal execution = %v ms, want a positive measurement", charged)
+	if err != nil || charged < 30 {
+		t.Fatalf("reported causal execution = %v ms, want the 20 ms burned on each side of the wait", charged)
 	}
 	if charged >= float64((wall-75*time.Millisecond).Nanoseconds())/1e6 {
 		t.Fatalf("reported %.3fms execution across a %s call: the 150ms wait was charged", charged, wall)

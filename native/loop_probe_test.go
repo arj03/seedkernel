@@ -147,9 +147,10 @@ func TestLoopTimerRunsDuringTaskBacklog(t *testing.T) {
 		count++
 		if count == 1 {
 			// Make a timer due during the task phase, while more tasks keep arriving.
-			timer := &jsTimer{id: 1, deadline: time.Now(), cb: cb}
+			l.nextID++
+			timer := &jsTimer{id: l.nextID, deadline: time.Now(), cb: cb}
 			heap.Push(&l.timers, timer)
-			l.byID[1] = timer
+			l.byID[timer.id] = timer
 		}
 		if count < 1000 {
 			l.post(task)

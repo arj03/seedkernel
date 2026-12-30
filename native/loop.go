@@ -134,9 +134,10 @@ func dispatch(c *qjs.Context, who string, cb qjs.Value, args ...qjs.Value) {
 // tasks queued by then. Each phase takes only what was ready as it began, so neither can
 // starve the other.
 func (el *eventLoop) step() {
-	// Fire the timers due now, pumping after each; one armed meanwhile waits a turn.
-	now := time.Now()
-	for len(el.timers) > 0 && !el.timers[0].deadline.After(now) {
+	// Fire the timers due now, pumping after each; one armed meanwhile waits a turn, told
+	// by its id since the clock may not have moved.
+	now, last := time.Now(), el.nextID
+	for len(el.timers) > 0 && el.timers[0].id <= last && !el.timers[0].deadline.After(now) {
 		t := heap.Pop(&el.timers).(*jsTimer)
 		delete(el.byID, t.id)
 		dispatch(el.c, "eventLoop: callback error", t.cb)
