@@ -102,7 +102,7 @@ The transport holds sockets, session keys and plaintext, so it must be trusted w
 ## What runs today
 
 - **Three targets, one implementation.** Seedkernel runs in the browser, on Node or as a single native binary, with the same admission and confinement on each. Node and native run the same host blob, a page imports the same host code, and guests run on the same QuickJS build everywhere, so nothing about the protocol is written twice ([one implementation, three targets](#one-implementation-three-targets)).
-- **The native node is one file of 4.8 to 5.1 MiB.** A cgo-free, cross-compiled Go binary: a loader with a wasm engine, carrying the host blob it starts with. The wasm engine and the Go runtime are four fifths of it; the host blob, transport included, is 0.6 MiB gzipped (§10.2, [ARCHITECTURE §12.9](docs/ARCHITECTURE.md#129-loaders-and-the-host-blob)).
+- **The native node is one file of 4.7 to 5.1 MiB.** A cgo-free, cross-compiled Go binary: a loader with a wasm engine, carrying the host blob it starts with. The wasm engine and the Go runtime are four fifths of it; the host blob, transport included, is 0.6 MiB gzipped (§10.2, [ARCHITECTURE §12.9](docs/ARCHITECTURE.md#129-loaders-and-the-host-blob)).
 - **The host updates in place, by its operator.** On the native binary, `--stage-host` checks a newer host blob from the same author and saves it for the next start with `--listen` or `--relay`. That start tries it once and falls back to the previous host if it fails (§12.9).
 - **The engine is fast enough for real storage.** In seedstore's tested network configurations, transfer rate and latency dominated, not the engine ([seedstore's performance notes](https://github.com/arj03/seedstore/blob/main/docs/PERFORMANCE.md)).
 - **Code really does arrive only as a bundle.** [seedshell](https://github.com/arj03/seedshell)'s chat app installs its whole UI and logic at runtime.
@@ -154,7 +154,7 @@ The message path does no asymmetric cryptography: routing a frame is one AEAD op
 
 Application throughput is the apps' to measure: seedstore keeps its figures in [its performance notes](https://github.com/arj03/seedstore/blob/main/docs/PERFORMANCE.md). The native target's `*_bench_test.go` benchmarks cover the host's hot paths.
 
-Two of them track the bulk path a seedstore PUT takes, where seedstore's own figures are now bounded by seedstore's work rather than the host's: `BenchmarkNetUpload1M` sends 1 MiB over TCP and `BenchmarkUdpUpload1M` over QUIC, each answered by a 1-byte ack. Both nodes run in one process, so the time covers the sender's encryption and writes as well as the receiver's reads, decryption, reassembly and dispatch to the guest. On an AMD Ryzen 7 PRO 7840U on mains power, Linux under WSL2 (`go test -run '^$' -bench Upload1M` in `native/`), they take 4.5 ms (234 MB/s) and 9.2 ms (115 MB/s) per op.
+Two of them track the bulk path a seedstore PUT takes, where seedstore's own figures are now bounded by seedstore's work rather than the host's: `BenchmarkNetUpload1M` sends 1 MiB over TCP and `BenchmarkUdpUpload1M` over QUIC, each answered by a 1-byte ack. Both nodes run in one process, so the time covers the sender's encryption and writes as well as the receiver's reads, decryption, reassembly and dispatch to the guest. On an AMD Ryzen 7 PRO 7840U on mains power, Linux under WSL2 (`go test -run '^$' -bench Upload1M` in `native/`), they take 4.4 ms (237 MB/s) and 8.2 ms (128 MB/s) per op.
 
 ### 10.2 Distribution Size
 
@@ -168,7 +168,7 @@ Native and Node:
 | of which `libsodium.wasm` | 278&nbsp;KiB |
 | of which `mldsa65.wasm` | 16&nbsp;KiB |
 | of which the transport bundle (`build/transport.skb`): its guest, `ws.wasm`, `mlkem768.wasm` (12 KiB) and `quic.wasm` (235 KiB) | 372&nbsp;KiB |
-| **Native binary** per `GOOS`/`GOARCH`, built with `-tags wazero_nointerp,wazero_nodwarf -ldflags="-s -w"`; on linux/amd64: wazero with its compiler backend (~2.6 MiB), the Go runtime (~1.3 MiB), the host blob above, gzipped (~0.6 MiB), and the loader itself (~0.4 MiB) | 4.8&nbsp;to&nbsp;5.1&nbsp;MiB |
+| **Native binary** per `GOOS`/`GOARCH`, built with `-tags wazero_nointerp,wazero_nodwarf -ldflags="-s -w"`; on linux/amd64: wazero with its compiler backend (~2.5 MiB), the Go runtime (~1.3 MiB), the host blob above, gzipped (~0.6 MiB), and the loader itself (~0.4 MiB) | 4.7&nbsp;to&nbsp;5.1&nbsp;MiB |
 
 Browser:
 
