@@ -1359,6 +1359,60 @@ await test("a node dials another at quic://ip:port, with no relay, and the link 
   assert((await routes(A)).get(B.peerId) === true && (await routes(B)).get(A.peerId) === true, "a direct link at both ends");
 });
 
+/** What `packet`, a 1-RTT one with a 16-byte connection ID, carries under `secret`, or null
+ *  if it does not open: `sealedStream` the other way, for packet numbers below 256. */
+function openShort(packet, secret) {
+  const kdf = (label) => nodeCrypto.createHmac("sha256", secret).update(label).digest();
+  const p = Buffer.from(packet), at = 17;
+  const mask = nodeCrypto.createCipheriv("aes-256-ecb", kdf("seedkernel-quic-hp-v1"), null).setAutoPadding(false).update(p.subarray(at + 4, at + 20));
+  p[0] ^= mask[0] & 0x1f;
+  const end = at + 1 + (p[0] & 3);
+  const nonce = kdf("seedkernel-quic-iv-v1").subarray(0, 12);
+  for (let i = at; i < end; i++) {
+    p[i] ^= mask[1 + i - at];
+    nonce[12 - end + i] ^= p[i];
+  }
+  const gcm = nodeCrypto.createDecipheriv("aes-256-gcm", kdf("seedkernel-quic-key-v1"), nonce).setAAD(p.subarray(0, end)).setAuthTag(p.subarray(-16));
+  const plain = gcm.update(p.subarray(end, -16));
+  try { gcm.final(); } catch { return null; }
+  return plain;
+}
+
+await test("a QUIC link seals under the keys its handshake derives, worked out here apart from the transport", async (keep) => {
+  // Two nodes that share a wrong key still understand each other, so the far end here is
+  // fake-relay.mjs's handshake, with the channel's secrets derived from it below.
+  const relay = new FakeRelay(), wire = relay.control(), [far] = relay.controls;
+  const net = fabric(), call = quicModule();
+  const { port, socket } = await net.machine("10.0.0.2", true).bind();
+  const secrets = (th, name) => ["r->i", "i->r"].map((way) =>
+    sha256(far.hs.ee, far.hs.pq, relay.secret, th, Buffer.from(`seedkernel-${name}-${way}-v1\0`)));
+  let session = null;
+  const turn = (opts) => {
+    const { up, sends } = quicTurn(call, 1, opts);
+    forEachDatagram(sends, (_id, host, to, bytes) => socket.send(bytes, to, host));
+    for (const m of up) {
+      if (!far.hs) { wire.send(m); continue; }
+      session = secrets(sha256(far.hs.th, m), "session");
+      turn({ flags: 8, secrets: session });
+    }
+  };
+  wire.onData((w2) => turn({ flags: 4, secrets: secrets(far.hs.th, "channel-handshake"), msgs: [w2] }));
+  let opened = false;
+  socket.onMessage((bytes, host, from) => {
+    opened ||= quicOpen(call, 1, false, addrBytes(host, from));
+    turn({ batch: batchOf(host, from, bytes) });
+  });
+
+  const A = keep(await makeTransportHost({ datagrams: rawOver(net.machine("10.0.0.1", false)) }));
+  await A.addr(relay.key, `quic://10.0.0.2:${port}`);
+  const payload = randomBytes(64);
+  void A.request(relay.key, PROTO, payload).catch(() => {});
+  const sealed = () => net.sniffed.filter((s) => s.to.host === "10.0.0.2" && isShort(s.bytes)).map((s) => s.bytes);
+  await until(() => session, 5000, "msg3, under the handshake secrets");
+  await until(() => sealed().length > 0, 5000, "the first 1-RTT packet");
+  await until(() => sealed().some((p) => openShort(p, session[1])?.includes(payload)), 5000, "the request, under the session key");
+});
+
 await test("tiny records on a QUIC link are decoded a turn's worth at a time, all of them, before its close", async (keep) => {
   let turns = 0;
   const { node: B, port } = await quicListener({ onHostCall: (name) => { if (name === "link/turn") turns++; } });

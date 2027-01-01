@@ -610,6 +610,16 @@ await test("a caller names itself only to the key it dialed", async (keep) => {
   assert(!(await linkedTo(st.A, nobody)), "an impostor must not authenticate as the dialed key");
 });
 
+await test("a caller cannot pose as a key it does not hold", async (keep) => {
+  // msg3 names the caller, and its signature under that key is all that proves the name.
+  const claimed = generateKeyPair().publicKey, { privateKey } = generateKeyPair();
+  const chans = wirePair();
+  const st = keep(await linked(chans, { identity: { publicKey: claimed, privateKey } }));
+  await until(() => chans[0].sent.length >= 2, 4000, "the impostor's msg3");
+  await settle();
+  assert(!(await bUp(st)), "a caller was linked under a key it does not hold");
+});
+
 await test("COHORT: a node dials the peers its config spells as pk[.secret]@dest", async (keep) => {
   // The CLI passes `--peers` to the transport unread (§12.8): the peer grammar is this
   // bundle's, parsed at install, with the peer's contact secret inside the reference.
