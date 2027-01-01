@@ -416,6 +416,12 @@ static JSValue host_call(JSContext *c, JSValueConst this_val, int argc, JSValueC
     const char *name = JS_ToCStringLen(c, &name_len, argv[0]);
     if (!name)
         return JS_EXCEPTION;
+    /* No reachable name is near this long, and the ledger charges the payload alone. */
+    if (name_len >= FIRST_BUF) {
+        static const char msg[] = "guest: host.call name too long";
+        JS_FreeCString(c, name);
+        return throw_message(c, msg, sizeof msg - 1);
+    }
     Parts p;
     if (parts_take(c, argv[2], &p) < 0) {
         JS_FreeCString(c, name);

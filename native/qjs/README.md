@@ -10,7 +10,7 @@ script, and nothing more.
 - **`csrc/shim.c`** — the flat `QJS_*` ABI `qjs.go` and `value.go` drive, and the
   execution deadline `csrc/realm.c` builds the guest realm's budget on. The exports are an
   allowlist in `csrc/qjswasm.cmake`.
-- **`csrc/deadline.patch`** — checks the deadline inside the built-ins and the compiler,
+- **`csrc/deadline.patch`** — checks the deadline inside the built-ins, some operators and the compiler,
   whose loops the engine's own interrupt does not reach. Every `csrc/*.patch` is applied
   to the engine before the build.
 - **`csrc/dispatch.patch`** — runs the bytecode loop as a `switch`: wasm has no indirect

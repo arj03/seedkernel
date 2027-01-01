@@ -1,8 +1,8 @@
 diff --git a/quickjs.c b/quickjs.c
-index e0cd280..c5054f8 100644
+index 52292ce..5f310ae 100644
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -513,7 +513,7 @@ typedef uint64_t js_dlimb_t;
+@@ -521,7 +521,7 @@ typedef uint64_t js_dlimb_t;
  /* Must match the size of short_big_int in JSValueUnion */
  #define JS_LIMB_BITS 32
  #define JS_SHORT_BIG_INT_BITS JS_LIMB_BITS
@@ -11,7 +11,7 @@ index e0cd280..c5054f8 100644
  #define JS_SHORT_BIG_INT_MIN INT32_MIN
  #define JS_SHORT_BIG_INT_MAX INT32_MAX
  
-@@ -3929,8 +3929,14 @@ JSAtom JS_NewAtomUInt32(JSContext *ctx, uint32_t n)
+@@ -4063,8 +4063,14 @@ JSAtom JS_NewAtomUInt32(JSContext *ctx, uint32_t n)
      }
  }
  
@@ -26,7 +26,7 @@ index e0cd280..c5054f8 100644
      if ((uint64_t)n <= JS_ATOM_MAX_INT) {
          return __JS_AtomFromUInt32((uint32_t)n);
      } else {
-@@ -8854,13 +8860,15 @@ static void JS_ThrowInterrupted(JSContext *ctx)
+@@ -9074,13 +9080,15 @@ static void JS_ThrowInterrupted(JSContext *ctx)
  static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
  {
      JSRuntime *rt = ctx->rt;
@@ -43,7 +43,7 @@ index e0cd280..c5054f8 100644
      return 0;
  }
  
-@@ -8873,6 +8879,19 @@ static inline __exception int js_poll_interrupts(JSContext *ctx)
+@@ -9093,6 +9101,29 @@ static inline __exception int js_poll_interrupts(JSContext *ctx)
      }
  }
  
@@ -60,10 +60,31 @@ index e0cd280..c5054f8 100644
 +    return false;
 +}
 +
++/* js_poll_interrupts for an operator that reads n bytes, as most read few.
++   An item counts as 16. */
++static inline __exception int js_poll_work(JSContext *ctx, uint32_t n)
++{
++    if (likely(n < 1024))
++        return 0;
++    ctx->interrupt_counter -= n / 64;
++    return js_poll_interrupts(ctx);
++}
++
  /* return -1 (exception) or true/false */
  static int JS_SetPrototypeInternal(JSContext *ctx, JSValueConst obj,
                                     JSValueConst proto_val, bool throw_flag)
-@@ -12850,6 +12869,8 @@ static JSBigInt *js_bigint_new(JSContext *ctx, int len)
+@@ -10112,6 +10143,10 @@ static int __exception JS_GetOwnPropertyNamesInternal(JSContext *ctx,
+         rqsort(tab_atom, num_keys_count, sizeof(tab_atom[0]), num_keys_cmp,
+                ctx);
+     }
++    if (js_poll_work(ctx, atom_count * 16)) {
++        js_free_prop_enum(ctx, tab_atom, atom_count);
++        return -1;
++    }
+     *ptab = tab_atom;
+     *plen = atom_count;
+     return 0;
+@@ -13070,6 +13105,8 @@ static JSBigInt *js_bigint_new(JSContext *ctx, int len)
          JS_ThrowRangeError(ctx, "BigInt is too large to allocate");
          return NULL;
      }
@@ -72,7 +93,27 @@ index e0cd280..c5054f8 100644
      r = js_malloc(ctx, sizeof(JSBigInt) + len * sizeof(js_limb_t));
      if (!r)
          return NULL;
-@@ -18042,6 +18063,9 @@ static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
+@@ -14406,6 +14443,10 @@ static JSValue JS_ToNumberHintFree(JSContext *ctx, JSValue val,
+             JS_FreeValue(ctx, val);
+             if (!str)
+                 return JS_EXCEPTION;
++            if (js_poll_work(ctx, len)) {
++                JS_FreeCString(ctx, str);
++                return JS_EXCEPTION;
++            }
+             p = str;
+             p += skip_spaces(p);
+             if ((p - str) == len) {
+@@ -17800,6 +17841,8 @@ static __exception int js_append_enumerate(JSContext *ctx, JSValue *sp)
+                 goto exception;
+         }
+     }
++    if (js_poll_work(ctx, pos * 16))
++        goto exception;
+     /* Note: could raise an error if too many elements */
+     sp[-2] = js_int32(pos);
+     JS_FreeValue(ctx, enumobj);
+@@ -18262,6 +18305,9 @@ static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
      int arg_count, i;
      JSCFunctionEnum cproto;
  
@@ -82,7 +123,7 @@ index e0cd280..c5054f8 100644
      p = JS_VALUE_GET_OBJ(func_obj);
      cproto = p->u.cfunc.cproto;
      arg_count = p->u.cfunc.length;
-@@ -23303,6 +23327,10 @@ static __exception int next_token(JSParseState *s)
+@@ -23532,6 +23578,10 @@ static __exception int next_token(JSParseState *s)
          JS_ThrowStackOverflow(s->ctx);
          return -1;
      }
@@ -93,7 +134,7 @@ index e0cd280..c5054f8 100644
  
      free_token(s, &s->token);
  
-@@ -34935,7 +34963,7 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
+@@ -35164,7 +35214,7 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
  
          /* add lexical variables */
          scope_idx = fd->scopes[scope_level].first;
@@ -102,7 +143,7 @@ index e0cd280..c5054f8 100644
              vd = &fd->vars[scope_idx];
              capture_var(fd, vd);
              get_closure_var(ctx, s, fd, JS_CLOSURE_LOCAL, scope_idx,
-@@ -34946,7 +34974,7 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
+@@ -35175,7 +35225,7 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
          if (!is_arg_scope) {
              /* add unscoped variables */
              /* XXX: propagate is_const and var_kind too ? */
@@ -111,7 +152,7 @@ index e0cd280..c5054f8 100644
                  vd = &fd->args[i];
                  if (vd->var_name != JS_ATOM_NULL) {
                      capture_var(fd, vd);
-@@ -34955,7 +34983,7 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
+@@ -35184,7 +35234,7 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
                                      vd->is_lexical, JS_VAR_NORMAL);
                  }
              }
@@ -120,7 +161,7 @@ index e0cd280..c5054f8 100644
                  vd = &fd->vars[i];
                  /* do not close top level last result */
                  if (vd->scope_level == 0 &&
-@@ -34983,7 +35011,7 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
+@@ -35212,7 +35262,7 @@ static void add_eval_variables(JSContext *ctx, JSFunctionDef *s)
              int idx;
              /* add direct eval variables (we are necessarily at the
                 top level) */
@@ -129,7 +170,7 @@ index e0cd280..c5054f8 100644
                  JSClosureVar *cv = &fd->closure_var[idx];
                  get_closure_var(ctx, s, fd,
                                  JS_CLOSURE_REF,
-@@ -35281,7 +35309,8 @@ static void instantiate_hoisted_definitions(JSContext *ctx, JSFunctionDef *s, Dy
+@@ -35510,7 +35560,8 @@ static void instantiate_hoisted_definitions(JSContext *ctx, JSFunctionDef *s, Dy
             enclosing variables */
          /* If the outer function has a variable environment,
             create a property for the variable there */
@@ -139,7 +180,7 @@ index e0cd280..c5054f8 100644
              JSClosureVar *cv = &s->closure_var[idx];
              if (cv->var_name == hf->var_name) {
                  has_closure = 2;
-@@ -35472,10 +35501,15 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
+@@ -35701,10 +35752,15 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
  
      /* first pass for runtime checks (must be done before the
         variables are created) */
@@ -155,7 +196,7 @@ index e0cd280..c5054f8 100644
          /* check if global variable (XXX: simplify) */
          for(idx = 0; idx < s->closure_var_count; idx++) {
              JSClosureVar *cv = &s->closure_var[idx];
-@@ -35512,6 +35546,10 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
+@@ -35741,6 +35797,10 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
      line_num = 0; /* avoid warning */
      col_num = 0;
      for (pos = 0; pos < bc_len; pos = pos_next) {
@@ -166,7 +207,7 @@ index e0cd280..c5054f8 100644
          op = bc_buf[pos];
          len = opcode_info[op].size;
          pos_next = pos + len;
-@@ -36925,9 +36963,10 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
+@@ -37154,9 +37214,10 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
          assert(label_slots[i].first_reloc == NULL);
      }
  
@@ -179,7 +220,7 @@ index e0cd280..c5054f8 100644
          LabelSlot *ls;
          JumpSlot *jp1;
          int j, pos, diff, delta;
-@@ -37690,6 +37729,9 @@ static int js_parse_function_check_names(JSParseState *s, JSFunctionDef *fd,
+@@ -37919,6 +37980,9 @@ static int js_parse_function_check_names(JSParseState *s, JSFunctionDef *fd,
      ||  fd->func_type == JS_PARSE_FUNC_METHOD) {
          for (idx = 0; idx < fd->arg_count; idx++) {
              name = fd->args[idx].var_name;
@@ -189,7 +230,7 @@ index e0cd280..c5054f8 100644
              if (name != JS_ATOM_NULL) {
                  for (i = 0; i < idx; i++) {
                      if (fd->args[i].var_name == name)
-@@ -44178,7 +44220,7 @@ static JSValue js_array_fill(JSContext *ctx, JSValueConst this_val,
+@@ -44554,7 +44618,7 @@ static JSValue js_array_fill(JSContext *ctx, JSValueConst this_val,
  
      /* XXX: should special case fast arrays */
      while (start < end) {
@@ -198,7 +239,7 @@ index e0cd280..c5054f8 100644
              goto exception;
          start++;
      }
-@@ -47656,7 +47698,7 @@ static int string_indexof_char(JSString *p, int c, int from)
+@@ -48032,7 +48096,7 @@ static int string_indexof_char(JSString *p, int c, int from)
      return -1;
  }
  
@@ -207,7 +248,7 @@ index e0cd280..c5054f8 100644
  {
      /* assuming 0 <= from <= p1->len */
      int c, i, j, len1 = p1->len, len2 = p2->len;
-@@ -47668,6 +47710,8 @@ static int string_indexof(JSString *p1, JSString *p2, int from)
+@@ -48044,6 +48108,8 @@ static int string_indexof(JSString *p1, JSString *p2, int from)
              break;
          if (!string_cmp(p1, p2, j + 1, 1, len2 - 1))
              return j;
@@ -216,7 +257,7 @@ index e0cd280..c5054f8 100644
      }
      return -1;
  }
-@@ -47806,14 +47850,14 @@ static JSValue js_string_indexOf(JSContext *ctx, JSValueConst this_val,
+@@ -48182,14 +48248,14 @@ static JSValue js_string_indexOf(JSContext *ctx, JSValueConst this_val,
      ret = -1;
      if (inc > 0) {
          if (len >= v_len && start <= stop)
@@ -233,7 +274,7 @@ index e0cd280..c5054f8 100644
                  break;
          }
      }
-@@ -47875,7 +47919,7 @@ static JSValue js_string_includes(JSContext *ctx, JSValueConst this_val,
+@@ -48251,7 +48317,7 @@ static JSValue js_string_includes(JSContext *ctx, JSValueConst this_val,
      }
      if (start >= 0 && start <= stop) {
          if (magic == 0)
@@ -242,7 +283,7 @@ index e0cd280..c5054f8 100644
          else
              ret = !string_cmp(p, p1, start, 0, v_len);
      }
-@@ -48140,7 +48184,7 @@ static JSValue js_string_replace(JSContext *ctx, JSValueConst this_val,
+@@ -48516,7 +48582,7 @@ static JSValue js_string_replace(JSContext *ctx, JSValueConst this_val,
              else
                  pos = endOfLastMatch + 1;
          } else {
@@ -251,7 +292,7 @@ index e0cd280..c5054f8 100644
          }
          if (pos < 0) {
              if (is_first) {
-@@ -48251,7 +48295,7 @@ static JSValue js_string_split(JSContext *ctx, JSValueConst this_val,
+@@ -48627,7 +48693,7 @@ static JSValue js_string_split(JSContext *ctx, JSValueConst this_val,
      }
      q = p;
      for (q = p; (q += !r) <= s - r - !r; q = p = e + r) {
@@ -260,7 +301,7 @@ index e0cd280..c5054f8 100644
          if (e < 0)
              break;
          T = js_sub_string(ctx, sp, p, e);
-@@ -49629,6 +49673,11 @@ static JSValue js_compile_regexp(JSContext *ctx, JSValueConst pattern,
+@@ -50054,6 +50120,11 @@ static JSValue js_compile_regexp(JSContext *ctx, JSValueConst pattern,
                             !(re_flags & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS)));
      if (!str)
          return JS_EXCEPTION;

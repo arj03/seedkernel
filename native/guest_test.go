@@ -130,7 +130,8 @@ func TestGuestRealmEntryGettersNeverRun(t *testing.T) {
 
 // The engine checks the deadline between a guest's steps, and csrc/deadline.patch inside the
 // built-ins whose work has no bound: a length the guest made up, a near miss at every place
-// of a long string, a big number multiplied over and over, and code to compile, where a name
+// of a long string, a big number multiplied over and over, an operator in a loop that reads
+// a long string or lists or copies many items each time, and code to compile, where a name
 // looks through every variable in scope, a parenthesis is read ahead to its end, an eval
 // takes in every variable around it, and a jump made shorter moves all the code behind it.
 // Each ends at the deadline, and the realm goes on. In a child for the same reason as the
@@ -156,6 +157,9 @@ func TestGuestRealmBuiltinsEndAtTheDeadline(t *testing.T) {
 			  () => hay.lastIndexOf(needle),
 			  () => { for (;;) n * n; },
 			  () => { for (;;) try { host.call("x", sparse); } catch {} },
+			  () => { const digits = "1".repeat(2e7); for (;;) +digits; },
+			  () => { const s = "a".repeat(1e6); for (;;) for (const k in s) break; },
+			  () => { const a = new Array(1e6).fill(1); for (;;) { const [x, ...r] = a; } },
 			  () => new Function("let " + names + ";" + "a0;".repeat(4e5)),
 			  () => new Function("(".repeat(200) + "a,".repeat(1e6) + "a" + ")".repeat(200)),
 			  () => new Function("let " + names + ";" + "() => eval('');".repeat(300)),
@@ -208,7 +212,8 @@ func TestGuestRealmNormalizesLongRuns(t *testing.T) {
 }
 
 // Sizes no program has a use for are refused outright: a regex this long backtracks for
-// tens of seconds past a deadline, and one operator on numbers this wide takes seconds.
+// tens of seconds past a deadline, one operator on numbers this wide takes seconds, and a
+// host.call name this long would leave the guest's heap before anyone looked it up.
 func TestGuestRealmInsaneSizesAreRefused(t *testing.T) {
 	guestSeamRealm(t)
 	if _, err := qc.Eval("seam.js", `globalThis.__guestSeam = () => new Uint8Array([7]);`); err != nil {
@@ -218,12 +223,12 @@ func TestGuestRealmInsaneSizesAreRefused(t *testing.T) {
 		const said = (f) => { try { f(); return "ok"; } catch (e) { return e.name; } };
 		function onHost() {
 		  const all = [() => new RegExp("a".repeat(65537)), () => 1n << 70000n, () => 3n ** 60000n,
-		    () => new RegExp("a".repeat(65536)), () => 1n << 60000n].map(said).join(" ");
+		    () => host.call("a".repeat(4096), new Uint8Array(0)), () => new RegExp("a".repeat(65536)), () => 1n << 60000n].map(said).join(" ");
 		  return Uint8Array.from(all, (c) => c.charCodeAt(0));
 		}
 	`)
 	defer func() { _, _ = qc.Eval("dispose.js", `__realm.dispose()`) }()
-	if out, err := realmCall("op", nil); err != nil || string(out) != "SyntaxError RangeError RangeError ok ok" {
+	if out, err := realmCall("op", nil); err != nil || string(out) != "SyntaxError RangeError RangeError Error ok ok" {
 		t.Fatalf("got %q, %v", out, err)
 	}
 }
