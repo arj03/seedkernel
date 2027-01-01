@@ -1333,6 +1333,7 @@ async function testOutOfTimeLetsGo() {
   {
     const { realm, call, nevers } = await gate({});
     assert(/deadline/.test(await call(3, 100)), "the call that holds them runs out of time");
+    assertEqual(await call(9), [0, 0], "and has let go of them by the time it is told");
     const start = performance.now();
     assertEqual(await call(2), [2], "the next call gets a permit");
     assert(performance.now() - start < 500, "at once: what was in line is not begun on its time");

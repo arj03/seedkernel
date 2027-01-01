@@ -119,11 +119,11 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
 
     // The invocation whose code holds the thread, or last did.
     let active: InvocationBudget;
-    // `deadlineMs` is what is left, Infinity for no end.
-    const create = (deadlineMs = configuredMs, causalClock?: CausalClock, over = true): InvocationBudget => ({
+    // `at` is when it ends, Infinity for no end.
+    const create = (at = monotonicMs() + configuredMs, causalClock?: CausalClock, over = true): InvocationBudget => ({
       id: 0,
-      budgetMs: Math.min(configuredMs, deadlineMs),
-      wallDeadline: deadlineMs === Infinity ? Infinity : monotonicMs() + deadlineMs,
+      budgetMs: Math.min(configuredMs, at - monotonicMs()),
+      wallDeadline: at,
       consumedMs: 0,
       graceMs: GRACE_MS,
       causalClock,
@@ -256,7 +256,7 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
           fail(open, failure(open, OUT_OF_TIME));
           open = undefined;
         }
-        const next = open ?? (opts.ownTurns ? clockFor(turn ??= create(configuredMs, active.causalClock))
+        const next = open ?? (opts.ownTurns ? clockFor(turn ??= create(undefined, active.causalClock))
           : id !== 0 && budget.graceMs > 0 ? budget : clockFor(budget));
         if (!next) break;
         r = attempt(next, (deadlineNs) => R_Resume(deadlineNs, open ? 0 : 1));
@@ -271,7 +271,7 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
     const settle = (callId: number, bytes: Uint8Array | null, error: unknown, made: InvocationBudget): void => {
       if (!alive) return;
       const { over } = made;
-      const under = opts.ownTurns && over ? create(configuredMs, made.causalClock) : made;
+      const under = opts.ownTurns && over ? create(undefined, made.causalClock) : made;
       run(under, (deadlineNs) => {
         let len = 0;
         // An answer the heap has no room for fails the call: left parked, it would hold
@@ -316,7 +316,8 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
             const result = opts.hostCall(name, payload, budget, lend ? into : undefined);
             if (typeof result === "number") return (result << 2) | ANSWERED;
             if (!(result instanceof Promise)) return (stage(result, true) << 2) | ANSWERED;
-            settleByDeadline(hostCalls, budget.remainingMs, result, HOST_CALL_LATE,
+            // Never past its invocation's end, as the clock may have moved since `remainingMs`.
+            settleByDeadline(hostCalls, Math.min(monotonicMs() + budget.remainingMs, made.wallDeadline), result, HOST_CALL_LATE,
               (answer, error) => settle(callId, answer, error, made));
             return PARKED;
           } catch (err) {
@@ -383,9 +384,9 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
 
     /** One invocation, once the queue has given it the realm. Not `async`, because the
      *  queue needs the `Invocation` when the synchronous part ends, before the answer exists. */
-    const invoke = (payload: Parts, deadlineMs: number, causalClock: CausalClock | undefined,
+    const invoke = (payload: Parts, at: number, causalClock: CausalClock | undefined,
       answer: Answer): Invocation => {
-      const budget = create(deadlineMs, causalClock, false);
+      const budget = create(at, causalClock, false);
       // A u32, and neither the first nor the last (realm.c `LEFT`, `CUT_OFF`).
       const id = budget.id = invocationSeq = invocationSeq % 0xfffffffe + 1;
       budget.answer = answer;
@@ -399,6 +400,8 @@ export function engineRealms(engine: Engine, qjs: Uint8Array): RealmFactory {
           budget.answer = undefined;
           if (budget.wallDeadline === Infinity) return;
           hostCalls.add({ at: budget.wallDeadline, expire: () => { end(id); } });
+          // What it waits for ends with it, not a turn of the loop later.
+          hostCalls.sweep();
         },
       };
     };

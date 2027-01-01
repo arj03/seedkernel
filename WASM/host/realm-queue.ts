@@ -90,6 +90,8 @@ export interface Deadline {
 export interface DeadlineQueue {
   add(deadline: Deadline): void;
   drop(deadline: Deadline): boolean;
+  /** Expire what is due now, without waiting for the timer. */
+  sweep(): void;
   disarmAll(): void;
 }
 
@@ -98,8 +100,8 @@ export interface DeadlineQueue {
  *  between fires instead of being reset per call (on native that would cost two host calls
  *  per dispatch); that is safe because it never fires later than anything pending.
  *
- *  One queue per tier, never merged: a host call's deadline is always slightly earlier
- *  than its invocation's, and a shared timer would make the outer one fire late by the
+ *  One queue per tier, never merged: a host call's deadline is never later than its
+ *  invocation's, and a shared timer would make the outer one fire late by the
  *  timer's granularity and lose the race to the guest budget it backs up. */
 export function createDeadlineQueue(): DeadlineQueue {
   const pending = new Set<Deadline>();
@@ -141,6 +143,7 @@ export function createDeadlineQueue(): DeadlineQueue {
       }
       return true;
     },
+    sweep: arm,
     /** Disposal clears the timer with the realm (§12.3). */
     disarmAll(): void {
       clear();
@@ -149,16 +152,15 @@ export function createDeadlineQueue(): DeadlineQueue {
   };
 }
 
-/** Settle a host call's `answer` through `settle`, unless the deadline passes first, in
- *  which case it settles with `message`. Exactly once either way: whoever removes the
+/** Settle a host call's `answer` through `settle`, unless `at` passes first, in which case
+ *  it settles with `message`. Exactly once either way: whoever removes the
  *  deadline from its queue wins.
  *
  *  A callback instead of a racing promise, because every promise costs on the native loop.
  *  Expiry settles on a microtask because `add` can expire synchronously, inside the guest
  *  frame that issued the call, and settling re-enters the realm. */
-export function settleByDeadline(deadlines: DeadlineQueue, remainingMs: number, answer: Promise<Uint8Array>, message: string,
+export function settleByDeadline(deadlines: DeadlineQueue, at: number, answer: Promise<Uint8Array>, message: string,
   settle: (bytes: Uint8Array | null, error: unknown) => void): void {
-  const at = deadlineAt(remainingMs);
   if (at === Infinity) {
     void answer.then((bytes) => settle(bytes, null), (err: unknown) => settle(null, err));
     return;
@@ -184,7 +186,7 @@ export function settleByDeadline(deadlines: DeadlineQueue, remainingMs: number, 
  *  charge its clock, so the entry waits for a fresh turn, as it does behind another. */
 export function serializeCalls(
   deadlines: DeadlineQueue,
-  invoke: (payload: Parts, deadlineMs: number, causalClock: CausalClock | undefined, answer: Answer) => Invocation,
+  invoke: (payload: Parts, at: number, causalClock: CausalClock | undefined, answer: Answer) => Invocation,
   notReady: () => Error | null,
   defaultDeadlineMs: number,
   ownTurns = false,
@@ -261,8 +263,7 @@ export function serializeCalls(
         deadlines.add(entry);
       }
       try {
-        entry.invocation = invoke(entry.payload,
-          ownTurns ? defaultDeadlineMs : entry.at === Infinity ? Infinity : entry.at - now, entry.causalClock, entry);
+        entry.invocation = invoke(entry.payload, ownTurns ? now + defaultDeadlineMs : entry.at, entry.causalClock, entry);
       } catch (thrown) { running = undefined; finish(entry, false, thrown); continue; }
       if (entry.invocation.deferred && running === entry) running = undefined;
     }
