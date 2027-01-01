@@ -15,14 +15,18 @@ const run = (cmd, cwd = repo) => execSync(cmd, { cwd, stdio: "inherit" });
 const read = (cmd) => execSync(cmd, { cwd: repo, encoding: "utf8" }).trim();
 
 // The binaries are compiled from the tagged commit, so it must be exactly what is built here.
-if (read("git status --porcelain --untracked-files=no")) throw new Error("working tree is not clean; commit first");
+const dirty = () => read("git status --porcelain --untracked-files=no");
+if (dirty()) throw new Error("working tree is not clean; commit first");
+const head = read("git rev-parse HEAD");
 // Only a published tag is binding: a local one left by a failed run is moved to HEAD.
 const published = read(`git ls-remote origin refs/tags/${tag}`).split("\t")[0];
-if (published && published !== read("git rev-parse HEAD")) throw new Error(`${tag} is already published on another commit`);
+if (published && published !== head) throw new Error(`${tag} is already published on another commit`);
 
 run("npm test", root);
 run("npm run build:native", root);
 run("npm run test:native", root);
+// The tests take minutes, long enough to edit or commit something.
+if (dirty() || read("git rev-parse HEAD") !== head) throw new Error("the tree changed during the release; start over");
 run(`git tag -f ${tag}`);
 run(`git push origin ${tag}`);
 run(`gh release create ${tag} --draft --verify-tag --title ${tag} --generate-notes native/host.skb.gz WASM/build/host-web.skb`);
