@@ -31,4 +31,4 @@ require golang.org/x/sys v0.46.0
 // host's heap outside its memory cap, #2622 for wrong comparisons with zero, and #2529 for merged
 // compares and branches. With that last one, register eviction by use count and 32-bit additions
 // as LEA, a round trip takes 5-7% less time on amd64.
-replace github.com/tetratelabs/wazero => github.com/arj03/wazero v0.0.0-20261231225144-a75a6f7b36b0
+replace github.com/tetratelabs/wazero => github.com/arj03/wazero v0.0.0-20270101192637-2887a0d01e7d
