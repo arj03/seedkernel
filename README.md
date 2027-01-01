@@ -117,8 +117,8 @@ Each [release](https://github.com/arj03/seedkernel/releases/latest) carries the 
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS
-chmod +x seedkernel-v0.5.3-linux-amd64
-./seedkernel-v0.5.3-linux-amd64 --policy ./allowed-keys.json --bundle ./app.skb
+chmod +x seedkernel-v0.5.4-linux-amd64
+./seedkernel-v0.5.4-linux-amd64 --policy ./allowed-keys.json --bundle ./app.skb
 ```
 
 `allowed-keys.json` lists the authors whose apps may be installed: `{ "authors": ["<64 hex author id>"] }`. Without `--policy`, every install is refused.
