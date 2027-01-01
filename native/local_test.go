@@ -70,8 +70,8 @@ func TestControlEndpointNative(t *testing.T) {
 	if err, log, out := op(5, "--bundle", bundle); err == nil || len(out) != 0 || !strings.Contains(log, "reading no --bundle") {
 		t.Fatalf("an --op naming a bundle was not refused while the node serves: %v\n%s", err, log)
 	}
-	if log := serve("second.key").until(t, "control unavailable"); !strings.Contains(log, "already listens") {
-		t.Fatalf("a second node took the live socket:\n%s", log)
+	if err, log := serve("second.key").exit(t); err == nil || !strings.Contains(log, "already serves") {
+		t.Fatalf("a second node started on a served directory: %v\n%s", err, log)
 	}
 	holder.stop()
 	if err, log, _ := op(6); err == nil || !strings.Contains(log, "no node is serving") {

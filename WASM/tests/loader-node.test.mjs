@@ -69,12 +69,11 @@ try {
     { cwd: work, stdin: Buffer.from([8]) }).exit;
   ok(mixed.code !== 0 && /reading no --bundle/.test(mixed.err) && mixed.out.length === 0,
     "an --op that also names a bundle is refused while the node serves, not half obeyed");
-  const second = spawnLoader(["--policy", join(work, "policy.json"), "--dir", join(work, "holder"), "--key", join(work, "second.key"),
-    "--bundle", join(work, "app.skb"), "--listen", "127.0.0.1:0"], { cwd: work });
-  const [, why] = await second.until(/control unavailable: (.*)/);
-  ok(/already listens/.test(why), "a second node on the same directory leaves the live socket alone");
-  second.child.kill();
-  await second.exit;
+  for (const args of [["--bundle", join(work, "app.skb"), "--listen", "127.0.0.1:0"], ["--revoke", toHex(author.id)]]) {
+    const second = await spawnLoader(["--dir", join(work, "holder"), "--key", join(work, "second.key"), ...args], { cwd: work }).exit;
+    ok(second.code !== 0 && /already serves/.test(second.err) && !existsSync(join(work, "second.key")),
+      `a second node on a served directory is refused (${args[0]})`);
+  }
   ok((await op("holder", Buffer.from([7]))).out.equals(Buffer.from([7])), "which still reaches the first");
   holder.child.kill();
   await holder.exit;

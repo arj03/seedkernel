@@ -1,0 +1,81 @@
+diff --git a/libunicode.c b/libunicode.c
+index 63ae456..8748613 100644
+--- a/libunicode.c
++++ b/libunicode.c
+@@ -973,33 +973,36 @@ static int unicode_get_cc(uint32_t c)
+     }
+ }
+ 
+-static void sort_cc(int *buf, int len)
++/* Sorts each run of marks by class, stably. Counted, not inserted: a run can be as long
++   as the string. 0, or -1 when memory runs out. */
++static int sort_cc(DynBuf *dbuf)
+ {
+-    int i, j, k, cc, cc1, start, ch1;
+-
+-    for(i = 0; i < len; i++) {
+-        cc = unicode_get_cc(buf[i]);
+-        if (cc != 0) {
+-            start = i;
+-            j = i + 1;
+-            while (j < len) {
+-                ch1 = buf[j];
+-                cc1 = unicode_get_cc(ch1);
+-                if (cc1 == 0)
+-                    break;
+-                k = j - 1;
+-                while (k >= start) {
+-                    if (unicode_get_cc(buf[k]) <= cc1)
+-                        break;
+-                    buf[k + 1] = buf[k];
+-                    k--;
+-                }
+-                buf[k + 1] = ch1;
+-                j++;
+-            }
+-            i = j;
++    int *buf = (int *)dbuf->buf, *tmp;
++    int len = dbuf->size / sizeof(int), at[257], i, j, k, cc, last_cc, sorted;
++
++    for(i = 0; i < len; i = j + 1) {
++        last_cc = 0;
++        sorted = 1;
++        for(j = i; j < len && (cc = unicode_get_cc(buf[j])) != 0; j++) {
++            sorted &= cc >= last_cc;
++            last_cc = cc;
+         }
++        if (sorted)
++            continue;
++        if (dbuf_claim(dbuf, sizeof(int) * (j - i)))
++            return -1;
++        buf = (int *)dbuf->buf;
++        tmp = buf + len;
++        memcpy(tmp, buf + i, sizeof(int) * (j - i));
++        memset(at, 0, sizeof(at));
++        for(k = 0; k < j - i; k++)
++            at[unicode_get_cc(tmp[k]) + 1]++;
++        for(k = 0; k < 256; k++)
++            at[k + 1] += at[k];
++        for(k = 0; k < j - i; k++)
++            buf[i + at[unicode_get_cc(tmp[k])]++] = tmp[k];
+     }
++    return 0;
+ }
+ 
+ static void to_nfd_rec(DynBuf *dbuf,
+@@ -1084,11 +1087,13 @@ int unicode_normalize(uint32_t **pdst, const uint32_t *src, int src_len,
+         *pdst = NULL;
+         return -1;
+     }
++    if (sort_cc(dbuf)) {
++        dbuf_free(dbuf);
++        goto fail;
++    }
+     buf = (int *)dbuf->buf;
+     buf_len = dbuf->size / sizeof(int);
+ 
+-    sort_cc(buf, buf_len);
+-
+     if (buf_len <= 1 || (n_type & 1) != 0) {
+         /* NFD / NFKD */
+         *pdst = (uint32_t *)buf;

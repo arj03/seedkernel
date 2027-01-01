@@ -163,7 +163,7 @@ Native and Node:
 | Component | Size |
 |---|---|
 | **Host blob** (`build/host.skb`), which the native and Node loaders run | 1.57&nbsp;MiB |
-| of which the host script (`build/host.js`) | 149&nbsp;KiB |
+| of which the host script (`build/host.js`) | 150&nbsp;KiB |
 | of which `qjs.wasm`, the realm engine, built for speed | 786&nbsp;KiB |
 | of which `libsodium.wasm` | 278&nbsp;KiB |
 | of which `mldsa65.wasm` | 16&nbsp;KiB |
@@ -184,7 +184,7 @@ All three targets share bundle admission, policy and routing, and run the same t
 
 | Code | What | LOC |
 | --- | --- | --- |
-| **Shared** (all three targets) | bundle format and admission, resource limits, the module ABI, the host blob, the guest interface and realm queue, node assembly and claim routing, guest realms, the host's crypto, the host's side of the platform ABI, the host services (`identity`, `timer`, `fs`, `link`), the CLI and its control endpoint (Node and native) | 3,817&nbsp;TS |
+| **Shared** (all three targets) | bundle format and admission, resource limits, the module ABI, the host blob, the guest interface and realm queue, node assembly and claim routing, guest realms, the host's crypto, the host's side of the platform ABI, the host services (`identity`, `timer`, `fs`, `link`), the CLI and its control endpoint (Node and native) | 3,834&nbsp;TS |
 | **JS** (browser + Node) | the Node platform and loader, the browser platform, the WebAssembly engine table, sockets, the `fs` backend, worker-backed modules, entry points | 1,158&nbsp;TS |
 | **Native** (Go) | the loader: QuickJS embedding, the event loop, the engine table over wazero, raw net, fs and UDP | 1,868&nbsp;Go |
 

@@ -206,6 +206,10 @@ export async function runCli(host: CliHost): Promise<CliResult> {
     } else if (await controlServes(control)) {
       throw new Error(`--op: a node already serves ${dir} and takes the op itself, reading no --${unread.join(", --")}: drop them, or stop that node`);
     }
+  } else if (host.local && await controlServes({ dir, local: host.local }).catch(() => false)) {
+    // A store assumes one writer: two would undo each other's writes, a revocation among them.
+    // The other loader's socket, which this one cannot ask, passes.
+    throw new Error(`a node already serves ${dir}: stop it first`);
   }
   if (op !== undefined && bundlePaths.length === 0) {
     throw new Error(`--op: no node is serving ${dir}, and without --bundle there is no app to boot`);

@@ -106,6 +106,16 @@ console.log("\n§4.3 — declared memory and tables are bounded before instantia
     "a bounded table is charged per element beside the memory");
   throws(() => moduleFootprintBytes(rawModule(memSection(1, 1), tableSection(1, null))),
     "a table with no declared maximum is refused, as an unbounded memory is");
+  // An engine with a collector keeps structs, arrays and exceptions in a heap of its own,
+  // which neither declaration bounds.
+  const typed = (...types) => rawModule(section(1, [types.length, ...types.flat()]), memSection(1, 1));
+  ok(moduleFootprintBytes(typed([0x60, 2, 0x7f, 0x7b, 2, 0x70, 0x6f])) === page, "function types over plain values are accepted");
+  for (const [what, type] of [["an array", [0x5e, 0x78, 1]], ["a struct", [0x5f, 1, 0x7f, 1]],
+    ["a recursion group", [0x4e, 1, 0x5e, 0x78, 1]], ["a subtype", [0x50, 0, 0x5e, 0x78, 1]]]) {
+    throws(() => moduleFootprintBytes(typed([0x60, 0, 0], type)), `${what} type is refused, wherever it stands`);
+  }
+  throws(() => moduleFootprintBytes(typed([0x60, 1, 0x63, 1, 0], [0x5e, 0x78, 1])), "a typed reference cannot shift the walk past one");
+  throws(() => moduleFootprintBytes(rawModule(memSection(1, 1), section(13, [1, 0, 0]))), "an exception tag is refused");
   ok(moduleFootprintBytes(rawModule(tableSection(16, 16))) === 16 * 32,
     "a module declaring no memory is still charged for its tables");
   throws(() => moduleFootprintBytes(importedTableModule()),

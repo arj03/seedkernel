@@ -187,6 +187,26 @@ func TestGuestRealmBuiltinsEndAtTheDeadline(t *testing.T) {
 	}
 }
 
+// A run of combining marks sorts in linear time (csrc/normalize.patch), and right: by class,
+// each class in the order it came.
+func TestGuestRealmNormalizesLongRuns(t *testing.T) {
+	guestSeamRealm(t)
+	if _, err := qc.Eval("seam.js", `globalThis.__guestSeam = () => new Uint8Array([7]);`); err != nil {
+		t.Fatal("build seam:", err)
+	}
+	newTestRealm(t, "{}", `
+		const n = 1e5, above = "\u0301", also = "\u0300", below = "\u0316";
+		function onHost() {
+		  const got = ("e" + (above + below + also).repeat(n) + "x").normalize("NFD");
+		  return Uint8Array.of(got === "e" + below.repeat(n) + (above + also).repeat(n) + "x" ? 1 : 0);
+		}
+	`)
+	defer func() { _, _ = qc.Eval("dispose.js", `__realm.dispose()`) }()
+	if out, err := realmCall("op", nil); err != nil || !bytes.Equal(out, []byte{1}) {
+		t.Fatalf("got %v, %v", out, err)
+	}
+}
+
 // Sizes no program has a use for are refused outright: a regex this long backtracks for
 // tens of seconds past a deadline, and one operator on numbers this wide takes seconds.
 func TestGuestRealmInsaneSizesAreRefused(t *testing.T) {

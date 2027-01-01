@@ -15,6 +15,8 @@ script, and nothing more.
   to the engine before the build.
 - **`csrc/dispatch.patch`** — runs the bytecode loop as a `switch`: wasm has no indirect
   goto, so a computed one costs a table load on every opcode.
+- **`csrc/normalize.patch`**: sorts a run of combining marks in linear time, where the
+  engine's sort grew with its square and no deadline reached it.
 - **`csrc/owner.patch`**: gives each promise reaction the owner that was current when it was
   registered, so `realm.c` knows whose job is next and stops at another invocation's, which
   the driver then enters under that one's deadline.

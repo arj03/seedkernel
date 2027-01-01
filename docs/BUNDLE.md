@@ -150,6 +150,8 @@ Bytes cross through a **scratch region** in the module's own memory. There is no
 
 **Declared tables count against the same budget.** A table is the other allocation a module buys by declaring it, so a bound on memory alone would leave the same exhaustion open under another section. Each declared element is charged `WASM_TABLE_ELEMENT_BYTES` (§16) and added to the module's memory. A table must declare a maximum, be neither imported, shared nor 64-bit indexed, and hold `funcref` or `externref`: a table the check cannot read is a table it cannot charge.
 
+**Nothing else may allocate.** A module may define only function types over numbers, vectors, `funcref` and `externref`. A struct, an array or an exception lives in the engine's own heap, outside memory and tables, where no declaration bounds it, so a module that defines a struct or array type, or an exception tag, is refused.
+
 ### 4.2 Imports: the isolation boundary
 
 A module reaches nothing through its imports. The only ones it may carry are AssemblyScript's runtime shims, `env.abort`, `env.seed` and `env.trace`, which every node resolves, and the platform's AES and SHA-256, `host_crypto.seal`, `host_crypto.open`, `host_crypto.block` and `host_crypto.sha256`. `seed` returns a constant, `trace` drops its arguments, and `abort` traps, so a module that aborts fails its call everywhere. Any other import, WASI included, refuses the install before instantiation.

@@ -96,10 +96,23 @@ function readMax(c: Cursor, what: "memory" | "table"): number {
   return readVarU32(c);
 }
 
+/** Skip one function type's parameters or results, each a number, a vector, or a plain
+ *  `funcref` or `externref`. */
+function skipValueTypes(c: Cursor): void {
+  for (let n = readVarU32(c); n > 0; n--) {
+    const t = readByte(c);
+    if (!(t >= 0x7b && t <= 0x7f) && t !== 0x70 && t !== 0x6f) throw new Error(`wasm: unsupported value type 0x${t.toString(16)}`);
+  }
+}
+
+/** The last section the contract has, the data count. Exceptions' tags come after it. */
+const LAST_SECTION = 12;
+
 /** Host bytes a module can make the host allocate by declaring them (§4.3): its linear
  *  memory and tables, at their declared maxima. Read off the bytes before instantiation.
  *  Throws when the module imports anything but `MODULE_IMPORTS`, declares more than one
- *  memory or any unbounded one, or cannot be walked. */
+ *  memory or any unbounded one, defines a struct or array type or an exception tag, whose
+ *  objects an engine with a collector keeps outside both, or cannot be walked. */
 export function moduleFootprintBytes(wasm: Uint8Array): number {
   if (!(wasm[0] === 0x00 && wasm[1] === 0x61 && wasm[2] === 0x73 && wasm[3] === 0x6d)) {
     throw new Error("wasm: bad magic (not a WebAssembly module)");
@@ -110,7 +123,15 @@ export function moduleFootprintBytes(wasm: Uint8Array): number {
     const id = readByte(c);
     const size = readVarU32(c);
     const end = c.i + size;
-    if (id === 2) {
+    if (id > LAST_SECTION) throw new Error(`wasm: unsupported section ${id}`);
+    if (id === 1) {
+      for (let k = readVarU32(c); k > 0; k--) {
+        const form = readByte(c);
+        if (form !== 0x60) throw new Error(`wasm: type 0x${form.toString(16)} is not a function's — refused (§4.3: nothing bounds what a struct or an array holds)`);
+        skipValueTypes(c);
+        skipValueTypes(c);
+      }
+    } else if (id === 2) {
       // Imports: the runtime shims and the platform's crypto, nothing else (§4.2).
       for (let k = readVarU32(c); k > 0; k--) {
         const name = readName(c) + "." + readName(c);
